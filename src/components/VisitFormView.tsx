@@ -19,7 +19,7 @@ interface VisitFormViewProps {
   editingVisit?: VisitRecord | null;
   staff: StaffMember[];
   currentUser: AuthUser | null;
-  onRequestAuth: () => void;
+  onRequestAuth: (mode?: 'karyawan' | 'admin') => void;
   onSaved: (message: string) => void;
   onCancelEdit?: () => void;
 }
@@ -100,7 +100,7 @@ export function VisitFormView({
     setSuccessMsg('');
 
     if (!currentUser) {
-      onRequestAuth();
+      onRequestAuth('karyawan');
       return;
     }
 
@@ -162,13 +162,22 @@ export function VisitFormView({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onRequestAuth}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#0D615B] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Masuk
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onRequestAuth('karyawan')}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#0D615B] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Login Karyawan
+            </button>
+            <button
+              type="button"
+              onClick={() => onRequestAuth('admin')}
+              className="px-4 py-2 text-xs font-medium text-[#0F766E] bg-white border border-[#0F766E]/35 hover:bg-[#E8F3F1] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Login Admin
+            </button>
+          </div>
         </div>
       )}
 

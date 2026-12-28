@@ -285,6 +285,7 @@ async function startServer() {
         .object({
           email: z.string().min(3).max(150),
           password: z.string().min(1).max(128),
+          expectedRole: z.enum(['admin', 'petugas']).optional(),
         })
         .safeParse(req.body);
 
@@ -294,12 +295,27 @@ async function startServer() {
       }
 
       const email = parsed.data.email.toLowerCase().trim();
-      const { password } = parsed.data;
+      const { password, expectedRole } = parsed.data;
       const envEmail = getEnvAdminEmail().toLowerCase();
       const envPj = getEnvPjUsername();
 
+      const rejectWrongPortal = (actualRole: 'admin' | 'petugas'): boolean => {
+        if (!expectedRole || expectedRole === actualRole) return false;
+        if (actualRole === 'petugas' && expectedRole === 'admin') {
+          res.status(403).json({
+            error: 'Akun ini adalah akun Karyawan/Pemegang Program. Silakan masuk melalui menu Login Karyawan.',
+          });
+          return true;
+        }
+        res.status(403).json({
+          error: 'Akun ini adalah akun Administrator. Silakan masuk melalui menu Login Admin.',
+        });
+        return true;
+      };
+
       // Prioritas utama: ADMIN_PASSWORD / PJPROGRAM_PASSWORD di environment server
       if (isEnvAdminConfigured() && email === envEmail && verifyEnvAdminPassword(password)) {
+        if (rejectWrongPortal('admin')) return;
         const sessionPayload = {
           userId: 0,
           email: envEmail,
@@ -322,6 +338,7 @@ async function startServer() {
       }
 
       if (isEnvPjConfigured() && email === envPj && verifyEnvPjPassword(password)) {
+        if (rejectWrongPortal('petugas')) return;
         const sessionPayload = {
           userId: 0,
           email: envPj,
@@ -357,9 +374,11 @@ async function startServer() {
 
       const user = userRes.results[0];
       if (!user || !user.active || !verifyPassword(password, user.password_hash, user.password_salt)) {
-        res.status(401).json({ error: 'Email atau password tidak sesuai.' });
+        res.status(401).json({ error: 'Email/username atau password tidak sesuai.' });
         return;
       }
+
+      if (rejectWrongPortal(user.role)) return;
 
       const sessionPayload = {
         userId: Number(user.id),

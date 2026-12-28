@@ -1,15 +1,25 @@
-import { useState, type FormEvent } from 'react';
-import { X, Lock, ShieldCheck, AlertCircle } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { X, ShieldCheck, UserRound, AlertCircle } from 'lucide-react';
 import { api, setAuthToken, type AuthUser } from '../lib/api';
+
+export type LoginPortalMode = 'karyawan' | 'admin';
 
 interface AuthModalProps {
   open: boolean;
   needsSetup: boolean;
+  initialMode?: LoginPortalMode;
   onClose: () => void;
   onSuccess: (user: AuthUser) => void;
 }
 
-export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalProps) {
+export function AuthModal({
+  open,
+  needsSetup,
+  initialMode = 'karyawan',
+  onClose,
+  onSuccess,
+}: AuthModalProps) {
+  const [mode, setMode] = useState<LoginPortalMode>(initialMode);
   const [name, setName] = useState('Koordinator Admin Puskesmas');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -17,7 +27,24 @@ export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalPro
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setError('');
+    }
+  }, [open, initialMode]);
+
   if (!open) return null;
+
+  const isAdminPortal = needsSetup || mode === 'admin';
+
+  const handleModeChange = (nextMode: LoginPortalMode) => {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    setError('');
+    setEmail('');
+    setPassword('');
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -32,7 +59,11 @@ export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalPro
     try {
       const res = needsSetup
         ? await api.setupAdmin({ name: name.trim(), email: email.trim(), password })
-        : await api.login({ email: email.trim(), password });
+        : await api.login({
+            email: email.trim(),
+            password,
+            expectedRole: mode === 'admin' ? 'admin' : 'petugas',
+          });
       setAuthToken(res.token);
       setPassword('');
       setConfirmPassword('');
@@ -61,16 +92,18 @@ export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalPro
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0D2B28]/90 via-[#0D2B28]/45 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0D2B28]/92 via-[#0D2B28]/48 to-transparent" />
           <div className="relative p-6 text-white">
             <p className="text-xs font-medium text-[#CCFBF1] mb-1">
               UPT Puskesmas Kebonagung · Pacitan
             </p>
             <h3 className="font-display text-lg font-semibold leading-snug text-white">
-              Sistem Pelaporan Kunjungan Rumah
+              {isAdminPortal ? 'Portal Administrator' : 'Portal Karyawan Lapangan'}
             </h3>
             <p className="mt-2 text-xs text-white/85 leading-relaxed">
-              Akses aman untuk input data lapangan, verifikasi kunjungan, pengaturan target bulanan, dan konfigurasi Cloudflare D1.
+              {isAdminPortal
+                ? 'Kelola data petugas, target bulanan, verifikasi laporan kunjungan, audit log, dan koneksi Cloudflare D1.'
+                : 'Catat laporan kunjungan rumah 10 program, pantau status tindak lanjut, dan perbarui data sasaran desa.'}
             </p>
           </div>
         </div>
@@ -80,16 +113,32 @@ export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalPro
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className="flex items-center gap-2 text-xs font-medium text-[#0F766E] mb-1">
-                {needsSetup ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-                <span>{needsSetup ? 'Aktivasi Pertama Kali' : 'Akses Administrator'}</span>
+                {isAdminPortal ? (
+                  <ShieldCheck className="w-4 h-4" />
+                ) : (
+                  <UserRound className="w-4 h-4" />
+                )}
+                <span>
+                  {needsSetup
+                    ? 'Aktivasi Pertama Kali'
+                    : isAdminPortal
+                      ? 'Akses Administrator'
+                      : 'Akses Karyawan / Pemegang Program'}
+                </span>
               </div>
               <h2 id="auth-modal-title" className="font-display text-xl font-semibold text-[#13201E]">
-                {needsSetup ? 'Buat Akun Admin Puskesmas' : 'Masuk Admin / Pemegang Program'}
+                {needsSetup
+                  ? 'Buat Akun Admin Puskesmas'
+                  : isAdminPortal
+                    ? 'Login Admin'
+                    : 'Login Karyawan'}
               </h2>
               <p className="text-sm text-[#657570] mt-1">
                 {needsSetup
                   ? 'Password admin disimpan ter-hash secara aman di server. Setelah diaktifkan, pendaftaran awal akan dikunci otomatis.'
-                  : 'Gunakan email Admin untuk akses penuh atau username Pemegang Program untuk pencatatan laporan.'}
+                  : isAdminPortal
+                    ? 'Masuk menggunakan email Administrator untuk akses penuh pengelolaan dan konfigurasi.'
+                    : 'Masuk menggunakan username Pemegang Program atau petugas untuk pencatatan kunjungan.'}
               </p>
             </div>
             <button
@@ -101,6 +150,43 @@ export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalPro
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {!needsSetup && (
+            <div
+              className="mt-5 grid grid-cols-2 p-1 rounded-lg bg-[#EFF3F1] border border-[#DDE4E0]"
+              role="tablist"
+              aria-label="Pilih jenis login"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'karyawan'}
+                onClick={() => handleModeChange('karyawan')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  mode === 'karyawan'
+                    ? 'bg-white text-[#0F766E] border border-[#DDE4E0]'
+                    : 'text-[#657570] hover:text-[#13201E] border border-transparent'
+                }`}
+              >
+                <UserRound className="w-3.5 h-3.5" />
+                Login Karyawan
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'admin'}
+                onClick={() => handleModeChange('admin')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  mode === 'admin'
+                    ? 'bg-white text-[#0F766E] border border-[#DDE4E0]'
+                    : 'text-[#657570] hover:text-[#13201E] border border-transparent'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Login Admin
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="mt-4 flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-[#FDEEEF] border border-[#F5C2C7] text-[#BE123C] text-xs">
@@ -128,16 +214,18 @@ export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalPro
 
             <div>
               <label className="block text-xs font-medium text-[#43534F] mb-1.5">
-                {needsSetup ? 'Email Admin' : 'Email atau Username'}
+                {isAdminPortal ? 'Email Admin' : 'Username Karyawan / Pemegang Program'}
               </label>
               <input
-                type={needsSetup ? 'email' : 'text'}
+                type={isAdminPortal ? 'email' : 'text'}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="username"
                 className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
-                placeholder={needsSetup ? 'nama@puskesmas.go.id' : 'Email admin atau username pemegang program'}
+                placeholder={
+                  isAdminPortal ? 'Contoh: kebonagung.tu@gmail.com' : 'Contoh: pjprogram'
+                }
               />
             </div>
 
@@ -192,7 +280,9 @@ export function AuthModal({ open, needsSetup, onClose, onSuccess }: AuthModalPro
                   ? 'Memproses...'
                   : needsSetup
                     ? 'Aktifkan & Masuk'
-                    : 'Masuk'}
+                    : isAdminPortal
+                      ? 'Masuk sebagai Admin'
+                      : 'Masuk sebagai Karyawan'}
               </button>
             </div>
           </form>

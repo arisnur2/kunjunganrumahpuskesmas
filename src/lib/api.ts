@@ -95,7 +95,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  login: (payload: { email: string; password: string }) =>
+  login: (payload: { email: string; password: string; expectedRole?: 'admin' | 'petugas' }) =>
     apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),

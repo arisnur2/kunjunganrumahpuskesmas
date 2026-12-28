@@ -10,7 +10,7 @@ import {
   X,
   Download,
   Plus,
-  LogIn,
+  UserRound,
   LogOut,
   CheckCircle2,
   AlertCircle,
@@ -27,7 +27,7 @@ import {
 import { api, setAuthToken, type AuthUser } from './lib/api';
 import { exportMonthlyWorkbook } from './lib/excelExport';
 import { PuskesmasMark } from './components/PuskesmasMark';
-import { AuthModal } from './components/AuthModal';
+import { AuthModal, type LoginPortalMode } from './components/AuthModal';
 import { OverviewView } from './components/OverviewView';
 import { VisitFormView } from './components/VisitFormView';
 import { VisitTableView } from './components/VisitTableView';
@@ -77,6 +77,13 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<LoginPortalMode>('karyawan');
+
+  const openLogin = useCallback((mode: LoginPortalMode) => {
+    setAuthModalMode(mode);
+    setMobileMenuOpen(false);
+    setAuthModalOpen(true);
+  }, []);
 
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -355,15 +362,37 @@ export default function App() {
                 <LogOut className="w-4 h-4" />
               </button>
             </div>
-          ) : (
+          ) : needsSetup ? (
             <button
               type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-[#0D2926] bg-[#99F6E4] hover:bg-[#5EEAD4] rounded-xl transition-colors cursor-pointer"
+              onClick={() => openLogin('admin')}
+              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-[#0D2926] bg-[#99F6E4] hover:bg-[#5EEAD4] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <LogIn className="w-3.5 h-3.5" />
-              {needsSetup ? 'Aktifkan Admin' : 'Masuk'}
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Aktifkan Admin
             </button>
+          ) : (
+            <div className="space-y-2">
+              <p className="px-1 text-[11px] font-medium text-[#7AA89F]">
+                Akses Akun
+              </p>
+              <button
+                type="button"
+                onClick={() => openLogin('karyawan')}
+                className="w-full inline-flex items-center justify-start gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-[#0D2926] bg-[#99F6E4] hover:bg-[#5EEAD4] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <UserRound className="w-3.5 h-3.5 shrink-0" />
+                Login Karyawan
+              </button>
+              <button
+                type="button"
+                onClick={() => openLogin('admin')}
+                className="w-full inline-flex items-center justify-start gap-2.5 px-3.5 py-2.5 text-xs font-medium text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#5EEAD4]" />
+                Login Admin
+              </button>
+            </div>
           )}
           <p className="text-[11px] text-[#7AA89F] text-center">
             {storageMode === 'cloudflare-d1' ? 'Terhubung Cloudflare D1' : 'SQLite Lokal · Siap Cloudflare D1'}
@@ -464,7 +493,7 @@ export default function App() {
               editingVisit={editingVisit}
               staff={staff}
               currentUser={currentUser}
-              onRequestAuth={() => setAuthModalOpen(true)}
+              onRequestAuth={(mode = 'karyawan') => openLogin(mode)}
               onCancelEdit={() => {
                 setEditingVisit(null);
                 setActiveTab('data');
@@ -490,7 +519,7 @@ export default function App() {
               onFiltersChange={setTableFilters}
               onOpenDetail={setSelectedVisit}
               onExportExcel={handleExportExcel}
-              onRequestAuth={() => setAuthModalOpen(true)}
+              onRequestAuth={() => openLogin('karyawan')}
             />
           )}
 
@@ -525,7 +554,7 @@ export default function App() {
               storageMode={storageMode}
               staff={staff}
               settings={settings}
-              onRequestAuth={() => setAuthModalOpen(true)}
+              onRequestAuth={() => openLogin('admin')}
               onLogout={handleLogout}
               onRefreshAll={refreshAll}
               onNotify={(msg) => showToast(msg)}
@@ -538,6 +567,7 @@ export default function App() {
       <AuthModal
         open={authModalOpen}
         needsSetup={needsSetup}
+        initialMode={authModalMode}
         onClose={() => setAuthModalOpen(false)}
         onSuccess={handleAuthSuccess}
       />
@@ -549,7 +579,7 @@ export default function App() {
         onVerifyToggle={handleVerifyToggle}
         onEdit={handleEditVisit}
         onDelete={handleDeleteVisit}
-        onRequestAuth={() => setAuthModalOpen(true)}
+        onRequestAuth={() => openLogin('admin')}
       />
 
       {/* Toast Notification */}

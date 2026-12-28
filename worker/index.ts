@@ -245,23 +245,51 @@ export default {
         return json({ token: createToken(sessionPayload, env), user: { email, name, role: 'admin' } }, 201);
       }
 
-      // Login Admin & Pemegang Program
+      // Login Admin & Pemegang Program / Karyawan
       if (pathname === '/api/auth/login' && method === 'POST') {
         const body = await readJsonBody(request);
         const email = String(body.email || '').trim().toLowerCase();
         const password = String(body.password || '');
+        const expectedRole =
+          body.expectedRole === 'admin' || body.expectedRole === 'petugas'
+            ? (body.expectedRole as 'admin' | 'petugas')
+            : undefined;
         if (!email || !password) {
           return json({ error: 'Email/username dan password wajib diisi.' }, 400);
         }
 
+        const wrongPortal = (actualRole: 'admin' | 'petugas'): Response | null => {
+          if (!expectedRole || expectedRole === actualRole) return null;
+          if (actualRole === 'petugas' && expectedRole === 'admin') {
+            return json(
+              {
+                error:
+                  'Akun ini adalah akun Karyawan/Pemegang Program. Silakan masuk melalui menu Login Karyawan.',
+              },
+              403
+            );
+          }
+          return json(
+            {
+              error:
+                'Akun ini adalah akun Administrator. Silakan masuk melalui menu Login Admin.',
+            },
+            403
+          );
+        };
+
         const envAdminEmail = (env.ADMIN_EMAIL?.trim() || 'kebonagung.tu@gmail.com').toLowerCase();
         if (env.ADMIN_PASSWORD?.trim() && email === envAdminEmail && verifyPlainSecret(password, env.ADMIN_PASSWORD)) {
+          const mismatch = wrongPortal('admin');
+          if (mismatch) return mismatch;
           const payload = { userId: 0, email: envAdminEmail, name: 'Admin Puskesmas Kebonagung', role: 'admin' as const };
           return json({ token: createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
         }
 
         const envPj = (env.PJPROGRAM_USER?.trim() || 'pjprogram').toLowerCase();
         if (env.PJPROGRAM_PASSWORD?.trim() && email === envPj && verifyPlainSecret(password, env.PJPROGRAM_PASSWORD)) {
+          const mismatch = wrongPortal('petugas');
+          if (mismatch) return mismatch;
           const payload = { userId: 0, email: envPj, name: 'Pemegang Program', role: 'petugas' as const };
           return json({ token: createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
         }
@@ -283,6 +311,9 @@ export default {
         if (!user || !user.active || !verifyScryptPassword(password, user.password_hash, user.password_salt)) {
           return json({ error: 'Email/username atau password tidak sesuai.' }, 401);
         }
+        const mismatch = wrongPortal(user.role);
+        if (mismatch) return mismatch;
+
         const payload = { userId: Number(user.id), email: user.email, name: user.name, role: user.role };
         await logAudit(env.DB, { ...payload, exp: Date.now() }, 'LOGIN', 'auth', user.id, `Pengguna masuk (${user.role})`);
         return json({ token: createToken(payload, env), user: { email: user.email, name: user.name, role: user.role } });

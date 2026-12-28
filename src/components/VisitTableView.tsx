@@ -134,7 +134,7 @@ export function VisitTableView({
             onClick={onRequestAuth}
             className="font-medium text-[#0F766E] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Masuk Admin
+            Login Karyawan / Admin
           </button>
         </div>
       )}
