@@ -1,6 +1,15 @@
 name = "kunjungan-rumah-pkm-kebonagung"
 main = "worker/index.ts"
 compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[build]
+command = "npx vite build"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
 
 [[d1_databases]]
 binding = "DB"
@@ -11,3 +20,5 @@ database_id = "GANTI_DENGAN_DATABASE_ID_CLOUDFLARE_D1"
 APP_NAME = "Kunjungan Rumah Puskesmas Kebonagung Pacitan"
 PUSKESMAS_CODE = "3501050101"
 DISTRICT = "Kebonagung, Pacitan"
+ADMIN_EMAIL = "kebonagung.tu@gmail.com"
+PJPROGRAM_USER = "pjprogram"

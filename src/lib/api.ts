@@ -197,4 +197,27 @@ export const api = {
   getAuditLogs: () => apiRequest<{ items: AuditLogEntry[] }>('/api/audit-logs'),
 
   getD1Templates: () => apiRequest<D1TemplatesResponse>('/api/d1/templates'),
+
+  testD1: () =>
+    apiRequest<{
+      configured: boolean;
+      missing: string[];
+      ok: boolean;
+      latencyMs?: number;
+      visitsCount?: number;
+      error?: string;
+    }>('/api/d1/test', { method: 'POST' }),
+
+  exportD1Sql: () =>
+    apiRequest<{
+      filename: string;
+      sql: string;
+      rowCounts: {
+        users: number;
+        staff: number;
+        targets: number;
+        settings: number;
+        visits: number;
+      };
+    }>('/api/d1/export-sql'),
 };

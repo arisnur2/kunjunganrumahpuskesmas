@@ -1064,6 +1064,104 @@ async function startServer() {
     }
   });
 
+  // Uji koneksi live ke Cloudflare D1 REST API (khusus Admin)
+  app.post('/api/d1/test', requireAdmin, async (_req, res) => {
+    try {
+      const result = await db.testD1Connection();
+      res.json(result);
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({ ok: false, configured: false, missing: [], error: 'Gagal menguji koneksi D1.' });
+    }
+  });
+
+  // Ekspor dump SQL lengkap (schema + seluruh data saat ini) untuk diimpor ke Cloudflare D1
+  app.get('/api/d1/export-sql', requireAdmin, async (_req, res) => {
+    try {
+      const sqlVal = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return Number.isFinite(val) ? String(val) : 'NULL';
+        return `'${String(val).replace(/'/g, "''")}'`;
+      };
+
+      const schemaPath = path.resolve(process.cwd(), 'schema.sql');
+      const schemaSql = fs.existsSync(schemaPath)
+        ? fs
+            .readFileSync(schemaPath, 'utf8')
+            .split('\n')
+            .filter((line) => !line.trim().toUpperCase().startsWith('PRAGMA'))
+            .join('\n')
+        : '';
+
+      const [usersRes, staffRes, targetsRes, settingsRes, visitsRes] = await Promise.all([
+        db.query<Record<string, unknown>>('SELECT id, email, name, role, nip, jabatan, password_hash, password_salt, active, created_at FROM users ORDER BY id ASC'),
+        db.query<Record<string, unknown>>('SELECT id, name, nip, role_title, program_focus, village_area, phone, active, created_at FROM staff_directory ORDER BY id ASC'),
+        db.query<Record<string, unknown>>('SELECT program_code, year_month, target_count, updated_at FROM program_targets ORDER BY year_month ASC, program_code ASC'),
+        db.query<Record<string, unknown>>('SELECT key, value, updated_at FROM app_settings ORDER BY key ASC'),
+        db.query<Record<string, unknown>>('SELECT id, visit_date, program_code, village, dusun_rt_rw, patient_name, nik, gender, age, phone, officer_name, category, findings, action_taken, status, verified, verified_by, verified_at, extra_json, created_at, updated_at FROM visits ORDER BY id ASC'),
+      ]);
+
+      const lines: string[] = [
+        '-- Dump Migrasi Cloudflare D1: Kunjungan Rumah Puskesmas Kebonagung Pacitan',
+        `-- Dibuat pada: ${new Date().toISOString()}`,
+        '-- Jalankan: npx wrangler d1 execute pkm-kebonagung-kunjungan --remote --file=./dump-d1-pkm-kebonagung.sql',
+        '',
+        schemaSql.trim(),
+        '',
+        '-- Akun Pengguna (password sudah ter-hash scrypt + salt)',
+      ];
+
+      for (const u of usersRes.results) {
+        lines.push(
+          `INSERT OR IGNORE INTO users (id, email, name, role, nip, jabatan, password_hash, password_salt, active, created_at) VALUES (${sqlVal(u.id)}, ${sqlVal(u.email)}, ${sqlVal(u.name)}, ${sqlVal(u.role)}, ${sqlVal(u.nip)}, ${sqlVal(u.jabatan)}, ${sqlVal(u.password_hash)}, ${sqlVal(u.password_salt)}, ${sqlVal(u.active)}, ${sqlVal(u.created_at)});`
+        );
+      }
+
+      lines.push('', '-- Direktori Petugas & Kader');
+      for (const s of staffRes.results) {
+        lines.push(
+          `INSERT OR IGNORE INTO staff_directory (id, name, nip, role_title, program_focus, village_area, phone, active, created_at) VALUES (${sqlVal(s.id)}, ${sqlVal(s.name)}, ${sqlVal(s.nip)}, ${sqlVal(s.role_title)}, ${sqlVal(s.program_focus)}, ${sqlVal(s.village_area)}, ${sqlVal(s.phone)}, ${sqlVal(s.active)}, ${sqlVal(s.created_at)});`
+        );
+      }
+
+      lines.push('', '-- Target Bulanan Program');
+      for (const t of targetsRes.results) {
+        lines.push(
+          `INSERT OR IGNORE INTO program_targets (program_code, year_month, target_count, updated_at) VALUES (${sqlVal(t.program_code)}, ${sqlVal(t.year_month)}, ${sqlVal(t.target_count)}, ${sqlVal(t.updated_at)});`
+        );
+      }
+
+      lines.push('', '-- Pengaturan Kop Laporan Puskesmas');
+      for (const st of settingsRes.results) {
+        lines.push(
+          `INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (${sqlVal(st.key)}, ${sqlVal(st.value)}, ${sqlVal(st.updated_at)});`
+        );
+      }
+
+      lines.push('', '-- Data Kunjungan Rumah');
+      for (const v of visitsRes.results) {
+        lines.push(
+          `INSERT OR IGNORE INTO visits (id, visit_date, program_code, village, dusun_rt_rw, patient_name, nik, gender, age, phone, officer_name, category, findings, action_taken, status, verified, verified_by, verified_at, extra_json, created_at, updated_at) VALUES (${sqlVal(v.id)}, ${sqlVal(v.visit_date)}, ${sqlVal(v.program_code)}, ${sqlVal(v.village)}, ${sqlVal(v.dusun_rt_rw)}, ${sqlVal(v.patient_name)}, ${sqlVal(v.nik)}, ${sqlVal(v.gender)}, ${sqlVal(v.age)}, ${sqlVal(v.phone)}, ${sqlVal(v.officer_name)}, ${sqlVal(v.category)}, ${sqlVal(v.findings)}, ${sqlVal(v.action_taken)}, ${sqlVal(v.status)}, ${sqlVal(v.verified)}, ${sqlVal(v.verified_by)}, ${sqlVal(v.verified_at)}, ${sqlVal(v.extra_json)}, ${sqlVal(v.created_at)}, ${sqlVal(v.updated_at)});`
+        );
+      }
+
+      res.json({
+        filename: 'dump-d1-pkm-kebonagung.sql',
+        sql: lines.join('\n'),
+        rowCounts: {
+          users: usersRes.results.length,
+          staff: staffRes.results.length,
+          targets: targetsRes.results.length,
+          settings: settingsRes.results.length,
+          visits: visitsRes.results.length,
+        },
+      });
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({ error: 'Gagal membuat file dump SQL Cloudflare D1.' });
+    }
+  });
+
   // Vite middleware (dev) / static dist (prod)
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

@@ -6,9 +6,11 @@ import {
   Download,
   Lock,
   Plus,
+  RefreshCw,
   Trash2,
   UserCheck,
   AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   PROGRAMS,
@@ -49,6 +51,13 @@ export function AdminPanelView({
   const [settingsDraft, setSettingsDraft] = useState<Record<string, string>>(settings);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [d1Data, setD1Data] = useState<D1TemplatesResponse | null>(null);
+  const [d1TestResult, setD1TestResult] = useState<{
+    configured: boolean;
+    ok: boolean;
+    latencyMs?: number;
+    visitsCount?: number;
+    error?: string;
+  } | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -567,39 +576,161 @@ export function AdminPanelView({
       {/* Integrasi Cloudflare D1 */}
       {subTab === 'd1' && (
         <div className="space-y-4">
-          <section className="bg-white border border-[#DDE4E0] rounded-xl p-5 sm:p-6">
-            <div className="flex items-start gap-3">
-              <Database className="w-5 h-5 text-[#0F766E] shrink-0 mt-0.5" />
-              <div className="flex-1">
-                <h3 className="font-display text-base font-semibold text-[#13201E]">
-                  Koneksi & Migrasi ke Cloudflare D1
-                </h3>
-                <p className="text-xs text-[#43534F] mt-1 leading-relaxed">
-                  Saat ini aplikasi berjalan menggunakan query SQLite yang 100% kompatibel dengan Cloudflare D1.
-                  Begitu ketiga variabel server di bawah diisi di environment deployment (rahasia server, bukan di browser), backend otomatis beralih menulis dan membaca langsung ke database Cloudflare D1 Anda.
-                </p>
-
-                <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  {[
-                    { key: 'CLOUDFLARE_ACCOUNT_ID', active: d1Data?.envConfigured.accountId },
-                    { key: 'CLOUDFLARE_D1_DATABASE_ID', active: d1Data?.envConfigured.databaseId },
-                    { key: 'CLOUDFLARE_API_TOKEN', active: d1Data?.envConfigured.apiToken },
-                  ].map((env) => (
-                    <div
-                      key={env.key}
-                      className="px-3.5 py-2.5 rounded-lg bg-[#F6F8F7] border border-[#EFF3F1]"
-                    >
-                      <p className="font-mono text-[11px] font-medium text-[#13201E] truncate">
-                        {env.key}
-                      </p>
-                      <p className={`mt-1 text-[11px] font-medium ${env.active ? 'text-[#15803D]' : 'text-[#B45309]'}`}>
-                        {env.active ? 'Terdeteksi di server' : 'Belum diatur (mode SQLite lokal)'}
-                      </p>
-                    </div>
-                  ))}
+          <section className="bg-white border border-[#DDE4E0] rounded-2xl p-5 sm:p-6">
+            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+              <div className="flex items-start gap-3 flex-1">
+                <div className="w-10 h-10 rounded-xl bg-[#E8F3F1] text-[#0F766E] flex items-center justify-center shrink-0">
+                  <Database className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="font-display text-base font-semibold text-[#13201E]">
+                    Penyimpanan Cloudflare D1 SQL
+                  </h3>
+                  <p className="text-xs text-[#43534F] mt-1 leading-relaxed">
+                    Seluruh kueri aplikasi sudah memakai sintaks SQLite yang kompatibel penuh dengan Cloudflare D1.
+                    Setelah ketiga variabel rahasia server diisi di menu <strong>Settings → Secrets</strong>, server otomatis menyimpan dan membaca data langsung dari database Cloudflare D1 Anda.
+                  </p>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setError('');
+                    try {
+                      const res = await api.testD1();
+                      setD1TestResult(res);
+                      if (res.ok) {
+                        onNotify(`Cloudflare D1 terhubung (${res.latencyMs ?? 0} ms).`);
+                      }
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Gagal menguji koneksi D1.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#43534F] bg-white border border-[#DDE4E0] hover:bg-[#F3F6F5] disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  Uji Koneksi D1
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setError('');
+                    try {
+                      const dump = await api.exportD1Sql();
+                      handleDownloadFile(dump.filename, dump.sql);
+                      onNotify(
+                        `Dump SQL (${dump.rowCounts.visits} kunjungan, ${dump.rowCounts.staff} petugas, ${dump.rowCounts.users} akun) berhasil diunduh.`
+                      );
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Gagal mengunduh dump SQL.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0B5D57] disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh Dump SQL Lengkap
+                </button>
+              </div>
             </div>
+
+            {d1TestResult && (
+              <div
+                className={`mt-4 flex items-start gap-2.5 px-4 py-3 rounded-xl border text-xs ${
+                  d1TestResult.ok
+                    ? 'bg-[#ECF7F0] border-[#BBE5C8] text-[#15803D]'
+                    : 'bg-[#FEF6E7] border-[#FDE68A] text-[#92400E]'
+                }`}
+              >
+                {d1TestResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <p className="font-semibold">
+                    {d1TestResult.ok
+                      ? `Terhubung ke Cloudflare D1 (${d1TestResult.latencyMs ?? 0} ms)`
+                      : 'Belum terhubung ke Cloudflare D1'}
+                  </p>
+                  <p className="mt-0.5">
+                    {d1TestResult.ok
+                      ? `Tabel visits di D1 saat ini berisi ${d1TestResult.visitsCount ?? 0} data kunjungan.`
+                      : d1TestResult.error}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              {[
+                { key: 'CLOUDFLARE_ACCOUNT_ID', active: d1Data?.envConfigured.accountId },
+                { key: 'CLOUDFLARE_D1_DATABASE_ID', active: d1Data?.envConfigured.databaseId },
+                { key: 'CLOUDFLARE_API_TOKEN', active: d1Data?.envConfigured.apiToken },
+              ].map((env) => (
+                <div
+                  key={env.key}
+                  className="px-3.5 py-3 rounded-xl bg-[#F3F6F5] border border-[#EFF3F1]"
+                >
+                  <p className="font-mono text-[11px] font-medium text-[#13201E] truncate">
+                    {env.key}
+                  </p>
+                  <p className={`mt-1 text-[11px] font-medium ${env.active ? 'text-[#15803D]' : 'text-[#B45309]'}`}>
+                    {env.active ? 'Sudah diatur di server' : 'Belum diatur di Secrets'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Panduan Migrasi Wrangler */}
+          <section className="bg-white border border-[#DDE4E0] rounded-2xl p-5 sm:p-6 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h4 className="font-display text-sm font-semibold text-[#13201E]">
+                Langkah Aktivasi Cloudflare D1
+              </h4>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopy(
+                    'wrangler-cmd',
+                    [
+                      'npx wrangler d1 create pkm-kebonagung-kunjungan',
+                      'npx wrangler d1 execute pkm-kebonagung-kunjungan --remote --file=./dump-d1-pkm-kebonagung.sql',
+                    ].join('\n')
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#43534F] bg-[#F3F6F5] hover:bg-[#EFF3F1] border border-[#DDE4E0] rounded-md cursor-pointer"
+              >
+                {copiedKey === 'wrangler-cmd' ? (
+                  <Check className="w-3 h-3 text-[#15803D]" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                {copiedKey === 'wrangler-cmd' ? 'Tersalin' : 'Salin perintah'}
+              </button>
+            </div>
+            <ol className="text-xs text-[#43534F] space-y-1.5 list-decimal list-inside leading-relaxed">
+              <li>Buat database D1 baru di dashboard Cloudflare atau via perintah Wrangler di bawah.</li>
+              <li>Klik <strong>Unduh Dump SQL Lengkap</strong> lalu impor ke database D1 Anda agar skema tabel, akun login ter-hash, dan data awal langsung tersimpan di D1.</li>
+              <li>Tambahkan <strong>CLOUDFLARE_ACCOUNT_ID</strong>, <strong>CLOUDFLARE_D1_DATABASE_ID</strong>, dan <strong>CLOUDFLARE_API_TOKEN</strong> (izin D1 Edit) di pengaturan rahasia server (Secrets).</li>
+              <li>Klik <strong>Uji Koneksi D1</strong> untuk memastikan server sudah membaca dan menulis langsung ke Cloudflare D1.</li>
+            </ol>
+            <pre className="p-3.5 text-[11px] font-mono leading-relaxed text-[#0F2C29] bg-[#F3F6F5] border border-[#DDE4E0] rounded-xl overflow-x-auto">
+              <code>{`# 1. Buat database Cloudflare D1
+npx wrangler d1 create pkm-kebonagung-kunjungan
+
+# 2. Impor skema & seluruh data ke Cloudflare D1 remote
+npx wrangler d1 execute pkm-kebonagung-kunjungan --remote --file=./dump-d1-pkm-kebonagung.sql`}</code>
+            </pre>
           </section>
 
           {d1Data && (
@@ -609,14 +740,14 @@ export function AdminPanelView({
                 { key: 'wrangler', title: 'wrangler.toml (Konfigurasi Binding D1)', filename: 'wrangler.toml', content: d1Data.wranglerToml },
                 { key: 'worker', title: 'worker/index.ts (Template Cloudflare Worker)', filename: 'worker-index.ts', content: d1Data.workerTs },
               ].map((item) => (
-                <section key={item.key} className="bg-white border border-[#DDE4E0] rounded-xl overflow-hidden">
+                <section key={item.key} className="bg-white border border-[#DDE4E0] rounded-2xl overflow-hidden">
                   <div className="px-5 py-3 border-b border-[#EFF3F1] flex items-center justify-between gap-3">
                     <h4 className="text-xs font-semibold text-[#13201E]">{item.title}</h4>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => handleCopy(item.key, item.content)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#43534F] bg-[#F6F8F7] hover:bg-[#EFF3F1] border border-[#DDE4E0] rounded-md cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#43534F] bg-[#F3F6F5] hover:bg-[#EFF3F1] border border-[#DDE4E0] rounded-md cursor-pointer"
                       >
                         {copiedKey === item.key ? <Check className="w-3 h-3 text-[#15803D]" /> : <Copy className="w-3 h-3" />}
                         {copiedKey === item.key ? 'Tersalin' : 'Salin'}

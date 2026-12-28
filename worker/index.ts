@@ -1,13 +1,21 @@
 /**
- * Template Cloudflare Worker API untuk Kunjungan Rumah Puskesmas Kebonagung Pacitan
- * Gunakan bersama wrangler.toml dan schema.sql saat deploy langsung ke Cloudflare D1.
+ * Cloudflare Worker + D1 SQL + Static Assets (SPA)
+ * Aplikasi: Kunjungan Rumah Puskesmas Kebonagung Pacitan
  *
- * Langkah deploy:
- *   1. npx wrangler d1 create pkm-kebonagung-kunjungan
- *   2. Salin database_id ke wrangler.toml
- *   3. npx wrangler d1 execute pkm-kebonagung-kunjungan --file=./schema.sql
- *   4. npx wrangler deploy
+ * File ini melayani seluruh endpoint /api/* langsung menggunakan binding D1 (env.DB)
+ * dan menyajikan frontend hasil build Vite dari env.ASSETS (folder ./dist).
  */
+
+import crypto from 'node:crypto';
+import {
+  PROGRAMS,
+  PROGRAM_CODES,
+  VILLAGES,
+  maskNik,
+  type ProgramCode,
+  type VisitRecord,
+  type VisitStatus,
+} from '../src/shared/constants.ts';
 
 interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -20,66 +28,704 @@ interface D1Database {
   prepare(query: string): D1PreparedStatement;
 }
 
-interface Env {
-  DB: D1Database;
-  ALLOWED_ORIGIN?: string;
+interface Fetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
-function json(data: unknown, status = 200, origin = ''): Response {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json; charset=utf-8',
-  };
-  if (origin) {
-    headers['Access-Control-Allow-Origin'] = origin;
-    headers['Access-Control-Allow-Methods'] = 'GET,POST,PUT,DELETE,OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type,Authorization';
+interface WorkerEnv {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  APP_NAME?: string;
+  ADMIN_EMAIL?: string;
+  ADMIN_PASSWORD?: string;
+  PJPROGRAM_USER?: string;
+  PJPROGRAM_PASSWORD?: string;
+  SESSION_SECRET?: string;
+}
+
+interface SessionPayload {
+  userId: number;
+  email: string;
+  name: string;
+  role: 'admin' | 'petugas';
+  exp: number;
+}
+
+const EPHEMERAL_FALLBACK = crypto.randomBytes(32).toString('hex');
+
+function getSessionSecret(env: WorkerEnv): string {
+  const s = env.SESSION_SECRET?.trim();
+  return s && s.length >= 16 ? s : EPHEMERAL_FALLBACK;
+}
+
+function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt ?? crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { hash, salt };
+}
+
+function verifyScryptPassword(password: string, expectedHash: string, salt: string): boolean {
+  if (!password || !expectedHash || !salt) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHash, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function verifyPlainSecret(input: string, envSecret: string | undefined): boolean {
+  const target = envSecret?.trim();
+  if (!target || !input) return false;
+  const a = Buffer.from(input, 'utf8');
+  const b = Buffer.from(target, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function createToken(payload: Omit<SessionPayload, 'exp'>, env: WorkerEnv): string {
+  const full: SessionPayload = { ...payload, exp: Date.now() + 1000 * 60 * 60 * 12 };
+  const body = Buffer.from(JSON.stringify(full)).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret(env)).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifyToken(authHeader: string | null, env: WorkerEnv): SessionPayload | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expected = crypto.createHmac('sha256', getSessionSecret(env)).update(body).digest('base64url');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as SessionPayload;
+    if (!parsed || parsed.exp < Date.now()) return null;
+    if (parsed.role !== 'admin' && parsed.role !== 'petugas') return null;
+    return parsed;
+  } catch {
+    return null;
   }
-  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+function maskPhone(phone: string | undefined | null): string {
+  if (!phone) return '-';
+  const clean = phone.replace(/\s+/g, '');
+  if (clean.length < 7) return clean;
+  return `${clean.slice(0, 4)}••••${clean.slice(-3)}`;
+}
+
+async function logAudit(
+  db: D1Database,
+  actor: SessionPayload,
+  action: string,
+  entityType: string,
+  entityId: string | number,
+  summary: string
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `INSERT INTO audit_logs (actor_email, actor_role, action, entity_type, entity_id, summary) VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .bind(actor.email, actor.role, action, entityType, String(entityId), summary.slice(0, 300))
+      .run();
+  } catch {
+    // Abaikan jika tabel audit_logs belum tersedia
+  }
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+  try {
+    const val = await request.json();
+    return val && typeof val === 'object' ? (val as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function getDaysInMonth(ym: string): number {
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+function getPrevMonth(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 2, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
-    const origin = env.ALLOWED_ORIGIN || '';
+    const { pathname, searchParams } = url;
+    const method = request.method.toUpperCase();
 
-    if (request.method === 'OPTIONS') {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          'Access-Control-Allow-Origin': origin || '*',
-          'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-        },
-      });
+    if (!pathname.startsWith('/api/')) {
+      return env.ASSETS.fetch(request);
     }
 
-    if (url.pathname === '/api/health') {
-      return json({ ok: true, engine: 'cloudflare-d1' }, 200, origin);
-    }
+    try {
+      const authUser = verifyToken(request.headers.get('Authorization'), env);
 
-    if (url.pathname === '/api/visits' && request.method === 'GET') {
-      const month = url.searchParams.get('month');
-      const program = url.searchParams.get('program');
-      const clauses: string[] = [];
-      const params: unknown[] = [];
-
-      if (month && /^\d{4}-\d{2}$/.test(month)) {
-        clauses.push('visit_date LIKE ?');
-        params.push(`${month}-%`);
-      }
-      if (program && program !== 'semua') {
-        clauses.push('program_code = ?');
-        params.push(program);
+      // Health
+      if (pathname === '/api/health' && method === 'GET') {
+        return json({
+          ok: true,
+          app: env.APP_NAME || 'Kunjungan Rumah Puskesmas Kebonagung Pacitan',
+          storageMode: 'cloudflare-d1',
+        });
       }
 
-      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-      const stmt = env.DB.prepare(
-        `SELECT * FROM visits ${where} ORDER BY visit_date DESC, id DESC LIMIT 500`
-      );
-      const res = await stmt.bind(...params).all();
-      return json({ items: res.results }, 200, origin);
-    }
+      // Auth status
+      if (pathname === '/api/auth/status' && method === 'GET') {
+        const adminRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'`).first<{ cnt: number }>();
+        const hasDbAdmin = Number(adminRow?.cnt ?? 0) > 0;
+        const envAdminActive = Boolean(env.ADMIN_PASSWORD?.trim());
+        return json({
+          needsSetup: !envAdminActive && !hasDbAdmin,
+          envAdminActive,
+          storageMode: 'cloudflare-d1',
+          user: authUser ? { email: authUser.email, name: authUser.name, role: authUser.role } : null,
+        });
+      }
 
-    return json({ error: 'Endpoint tidak ditemukan pada template worker.' }, 404, origin);
+      // First-run setup (jika users kosong & ADMIN_PASSWORD belum diset)
+      if (pathname === '/api/auth/setup' && method === 'POST') {
+        if (env.ADMIN_PASSWORD?.trim()) {
+          return json({ error: 'Password admin sudah dikonfigurasi di Cloudflare Secret.' }, 409);
+        }
+        const existing = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'`).first<{ cnt: number }>();
+        if (Number(existing?.cnt ?? 0) > 0) {
+          return json({ error: 'Akun admin pertama sudah diaktifkan.' }, 409);
+        }
+        const body = await readJsonBody(request);
+        const name = String(body.name || '').trim();
+        const email = String(body.email || '').trim().toLowerCase();
+        const password = String(body.password || '');
+        if (name.length < 2 || !email.includes('@') || password.length < 8) {
+          return json({ error: 'Nama, email, dan password minimal 8 karakter wajib diisi.' }, 400);
+        }
+        const { hash, salt } = hashPassword(password);
+        const res = await env.DB.prepare(
+          `INSERT INTO users (email, name, role, jabatan, password_hash, password_salt) VALUES (?, ?, 'admin', 'Administrator Puskesmas', ?, ?)`
+        )
+          .bind(email, name, hash, salt)
+          .run();
+        const sessionPayload = {
+          userId: Number(res.meta?.last_row_id ?? 1),
+          email,
+          name,
+          role: 'admin' as const,
+        };
+        return json({ token: createToken(sessionPayload, env), user: { email, name, role: 'admin' } }, 201);
+      }
+
+      // Login Admin & Pemegang Program
+      if (pathname === '/api/auth/login' && method === 'POST') {
+        const body = await readJsonBody(request);
+        const email = String(body.email || '').trim().toLowerCase();
+        const password = String(body.password || '');
+        if (!email || !password) {
+          return json({ error: 'Email/username dan password wajib diisi.' }, 400);
+        }
+
+        const envAdminEmail = (env.ADMIN_EMAIL?.trim() || 'kebonagung.tu@gmail.com').toLowerCase();
+        if (env.ADMIN_PASSWORD?.trim() && email === envAdminEmail && verifyPlainSecret(password, env.ADMIN_PASSWORD)) {
+          const payload = { userId: 0, email: envAdminEmail, name: 'Admin Puskesmas Kebonagung', role: 'admin' as const };
+          return json({ token: createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
+        }
+
+        const envPj = (env.PJPROGRAM_USER?.trim() || 'pjprogram').toLowerCase();
+        if (env.PJPROGRAM_PASSWORD?.trim() && email === envPj && verifyPlainSecret(password, env.PJPROGRAM_PASSWORD)) {
+          const payload = { userId: 0, email: envPj, name: 'Pemegang Program', role: 'petugas' as const };
+          return json({ token: createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
+        }
+
+        const user = await env.DB.prepare(
+          `SELECT id, email, name, role, password_hash, password_salt, active FROM users WHERE email = ?`
+        )
+          .bind(email)
+          .first<{
+            id: number;
+            email: string;
+            name: string;
+            role: 'admin' | 'petugas';
+            password_hash: string;
+            password_salt: string;
+            active: number;
+          }>();
+
+        if (!user || !user.active || !verifyScryptPassword(password, user.password_hash, user.password_salt)) {
+          return json({ error: 'Email/username atau password tidak sesuai.' }, 401);
+        }
+        const payload = { userId: Number(user.id), email: user.email, name: user.name, role: user.role };
+        await logAudit(env.DB, { ...payload, exp: Date.now() }, 'LOGIN', 'auth', user.id, `Pengguna masuk (${user.role})`);
+        return json({ token: createToken(payload, env), user: { email: user.email, name: user.name, role: user.role } });
+      }
+
+      // Summary
+      if (pathname === '/api/summary' && method === 'GET') {
+        const now = new Date();
+        const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const rawMonth = searchParams.get('month') || defaultYm;
+        const yearMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultYm;
+        const programFilter = searchParams.get('program') || 'semua';
+        const validProgram =
+          programFilter !== 'semua' && PROGRAM_CODES.includes(programFilter as ProgramCode)
+            ? (programFilter as ProgramCode)
+            : null;
+
+        const prevYm = getPrevMonth(yearMonth);
+        const daysInMonth = getDaysInMonth(yearMonth);
+
+        const curSql = validProgram
+          ? `SELECT visit_date, program_code, village, status, verified FROM visits WHERE visit_date LIKE ? AND program_code = ?`
+          : `SELECT visit_date, program_code, village, status, verified FROM visits WHERE visit_date LIKE ?`;
+        const curBind = validProgram ? [`${yearMonth}-%`, validProgram] : [`${yearMonth}-%`];
+
+        const prevSql = validProgram
+          ? `SELECT COUNT(*) as cnt FROM visits WHERE visit_date LIKE ? AND program_code = ?`
+          : `SELECT COUNT(*) as cnt FROM visits WHERE visit_date LIKE ?`;
+        const prevBind = validProgram ? [`${prevYm}-%`, validProgram] : [`${prevYm}-%`];
+
+        const [rowsRes, prevRes, targetsRes] = await Promise.all([
+          env.DB.prepare(curSql)
+            .bind(...curBind)
+            .all<{ visit_date: string; program_code: ProgramCode; village: string; status: VisitStatus; verified: number }>(),
+          env.DB.prepare(prevSql).bind(...prevBind).first<{ cnt: number }>(),
+          env.DB.prepare(`SELECT program_code, target_count FROM program_targets WHERE year_month = ?`)
+            .bind(yearMonth)
+            .all<{ program_code: ProgramCode; target_count: number }>(),
+        ]);
+
+        const rows = rowsRes.results ?? [];
+        const previousMonthTotal = Number(prevRes?.cnt ?? 0);
+        const targetMap = {} as Record<ProgramCode, number>;
+        for (const p of PROGRAMS) targetMap[p.code] = p.defaultTarget;
+        for (const t of targetsRes.results ?? []) {
+          if (PROGRAM_CODES.includes(t.program_code)) targetMap[t.program_code] = Number(t.target_count);
+        }
+
+        const statusCounts = { selesai: 0, tindak_lanjut: 0, rujukan: 0 };
+        let verifiedCount = 0;
+        const villageSet = new Set<string>();
+        const programBuckets = new Map<ProgramCode, { count: number; selesai: number; tindak_lanjut: number; rujukan: number; verified: number }>();
+        for (const p of PROGRAMS) programBuckets.set(p.code, { count: 0, selesai: 0, tindak_lanjut: 0, rujukan: 0, verified: 0 });
+
+        const dailyBuckets = new Map<number, Record<string, string | number>>();
+        for (let d = 1; d <= daysInMonth; d++) {
+          const obj: Record<string, string | number> = {
+            day: d,
+            date: `${yearMonth}-${String(d).padStart(2, '0')}`,
+            total: 0,
+            selesai: 0,
+            tindak_lanjut: 0,
+            rujukan: 0,
+          };
+          for (const c of PROGRAM_CODES) obj[c] = 0;
+          dailyBuckets.set(d, obj);
+        }
+
+        const villageBuckets = new Map<
+          string,
+          { village: string; total: number; selesai: number; tindak_lanjut: number; rujukan: number; byProgram: Record<ProgramCode, number> }
+        >();
+        for (const v of VILLAGES) {
+          const byProgram = {} as Record<ProgramCode, number>;
+          for (const c of PROGRAM_CODES) byProgram[c] = 0;
+          villageBuckets.set(v, { village: v, total: 0, selesai: 0, tindak_lanjut: 0, rujukan: 0, byProgram });
+        }
+
+        for (const row of rows) {
+          const st: VisitStatus = row.status === 'rujukan' ? 'rujukan' : row.status === 'tindak_lanjut' ? 'tindak_lanjut' : 'selesai';
+          statusCounts[st]++;
+          if (Number(row.verified) === 1) verifiedCount++;
+          if (row.village) villageSet.add(row.village);
+
+          const pb = programBuckets.get(row.program_code);
+          if (pb) {
+            pb.count++;
+            pb[st]++;
+            if (Number(row.verified) === 1) pb.verified++;
+          }
+
+          const dayNum = Number(row.visit_date.slice(8, 10));
+          const dbk = dailyBuckets.get(dayNum);
+          if (dbk) {
+            dbk.total = Number(dbk.total) + 1;
+            dbk[st] = Number(dbk[st]) + 1;
+            dbk[row.program_code] = Number(dbk[row.program_code] ?? 0) + 1;
+          }
+
+          if (!villageBuckets.has(row.village)) {
+            const byProgram = {} as Record<ProgramCode, number>;
+            for (const c of PROGRAM_CODES) byProgram[c] = 0;
+            villageBuckets.set(row.village, { village: row.village, total: 0, selesai: 0, tindak_lanjut: 0, rujukan: 0, byProgram });
+          }
+          const vb = villageBuckets.get(row.village)!;
+          vb.total++;
+          vb[st]++;
+          if (PROGRAM_CODES.includes(row.program_code)) {
+            vb.byProgram[row.program_code] = (vb.byProgram[row.program_code] || 0) + 1;
+          }
+        }
+
+        const programSummary = PROGRAMS.map((p) => {
+          const b = programBuckets.get(p.code)!;
+          const target = targetMap[p.code] ?? p.defaultTarget;
+          return {
+            code: p.code,
+            name: p.name,
+            shortName: p.shortName,
+            chartColor: p.chartColor,
+            count: b.count,
+            target,
+            achievementPct: target > 0 ? Math.round((b.count / target) * 100) : 0,
+            selesai: b.selesai,
+            tindak_lanjut: b.tindak_lanjut,
+            rujukan: b.rujukan,
+            verified: b.verified,
+          };
+        });
+
+        const totalTarget = validProgram ? targetMap[validProgram] ?? 0 : programSummary.reduce((s, p) => s + p.target, 0);
+        const totalVisits = rows.length;
+        return json({
+          yearMonth,
+          daysInMonth,
+          storageMode: 'cloudflare-d1',
+          totalVisits,
+          previousMonthTotal,
+          totalTarget,
+          achievementPct: totalTarget > 0 ? Math.round((totalVisits / totalTarget) * 100) : 0,
+          verifiedCount,
+          statusCounts,
+          villagesCovered: villageSet.size,
+          totalVillages: VILLAGES.length,
+          programSummary,
+          dailyTrend: Array.from(dailyBuckets.values()),
+          villageSummary: Array.from(villageBuckets.values()).sort((a, b) => b.total - a.total),
+        });
+      }
+
+      // Visits list
+      if (pathname === '/api/visits' && method === 'GET') {
+        const month = searchParams.get('month') || '';
+        const program = searchParams.get('program') || 'semua';
+        const village = searchParams.get('village') || 'semua';
+        const status = searchParams.get('status') || 'semua';
+        const search = (searchParams.get('search') || '').trim();
+        const limit = Math.min(Math.max(Number(searchParams.get('limit') || 200), 1), 1000);
+        const offset = Math.max(Number(searchParams.get('offset') || 0), 0);
+
+        const clauses: string[] = [];
+        const params: unknown[] = [];
+        if (month && /^\d{4}-\d{2}$/.test(month)) {
+          clauses.push('visit_date LIKE ?');
+          params.push(`${month}-%`);
+        }
+        if (program && program !== 'semua' && PROGRAM_CODES.includes(program as ProgramCode)) {
+          clauses.push('program_code = ?');
+          params.push(program);
+        }
+        if (village && village !== 'semua') {
+          clauses.push('village = ?');
+          params.push(village);
+        }
+        if (status && ['selesai', 'tindak_lanjut', 'rujukan'].includes(status)) {
+          clauses.push('status = ?');
+          params.push(status);
+        }
+        if (search) {
+          clauses.push('(patient_name LIKE ? OR officer_name LIKE ? OR category LIKE ? OR findings LIKE ? OR village LIKE ?)');
+          const like = `%${search}%`;
+          params.push(like, like, like, like, like);
+        }
+
+        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+        const [countRes, rowsRes] = await Promise.all([
+          env.DB.prepare(`SELECT COUNT(*) as cnt FROM visits ${where}`).bind(...params).first<{ cnt: number }>(),
+          env.DB.prepare(`SELECT * FROM visits ${where} ORDER BY visit_date DESC, id DESC LIMIT ? OFFSET ?`)
+            .bind(...params, limit, offset)
+            .all<VisitRecord>(),
+        ]);
+
+        const items = authUser
+          ? rowsRes.results
+          : rowsRes.results.map((r) => ({ ...r, nik: r.nik ? maskNik(r.nik) : '', phone: r.phone ? maskPhone(r.phone) : '' }));
+        return json({ total: Number(countRes?.cnt ?? 0), items, redacted: !authUser });
+      }
+
+      // Create visit
+      if (pathname === '/api/visits' && method === 'POST') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+        const b = await readJsonBody(request);
+        const visitDate = String(b.visit_date || '');
+        const programCode = String(b.program_code || '') as ProgramCode;
+        const patientName = String(b.patient_name || '').trim();
+        const officerName = String(b.officer_name || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(visitDate) || !PROGRAM_CODES.includes(programCode) || patientName.length < 2 || officerName.length < 2) {
+          return json({ error: 'Data kunjungan tidak lengkap atau tidak valid.' }, 400);
+        }
+        const status: VisitStatus = b.status === 'rujukan' ? 'rujukan' : b.status === 'tindak_lanjut' ? 'tindak_lanjut' : 'selesai';
+        const gender = b.gender === 'L' ? 'L' : 'P';
+        const age = b.age === null || b.age === '' || b.age === undefined ? null : Number(b.age);
+        const extra = b.extra && typeof b.extra === 'object' ? JSON.stringify(b.extra) : '{}';
+
+        const res = await env.DB.prepare(
+          `INSERT INTO visits (
+            visit_date, program_code, village, dusun_rt_rw, patient_name, nik, gender, age, phone,
+            officer_name, category, findings, action_taken, status, verified, extra_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+        )
+          .bind(
+            visitDate,
+            programCode,
+            String(b.village || ''),
+            String(b.dusun_rt_rw || ''),
+            patientName,
+            String(b.nik || ''),
+            gender,
+            Number.isFinite(age) ? age : null,
+            String(b.phone || ''),
+            officerName,
+            String(b.category || ''),
+            String(b.findings || ''),
+            String(b.action_taken || ''),
+            status,
+            extra
+          )
+          .run();
+
+        const id = Number(res.meta?.last_row_id ?? 0);
+        await logAudit(env.DB, authUser, 'CREATE_VISIT', 'visits', id, `Input ${programCode.toUpperCase()} - ${patientName}`);
+        const created = await env.DB.prepare(`SELECT * FROM visits WHERE id = ?`).bind(id).first<VisitRecord>();
+        return json({ item: created }, 201);
+      }
+
+      // Verify / Edit / Delete visit
+      const verifyMatch = pathname.match(/^\/api\/visits\/(\d+)\/verify$/);
+      if (verifyMatch && method === 'POST') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const id = Number(verifyMatch[1]);
+        const b = await readJsonBody(request);
+        const verified = b.verified ? 1 : 0;
+        await env.DB.prepare(`UPDATE visits SET verified = ?, verified_by = ?, verified_at = ?, updated_at = datetime('now') WHERE id = ?`)
+          .bind(verified, verified ? authUser.name : '', verified ? new Date().toISOString().replace('T', ' ').slice(0, 19) : null, id)
+          .run();
+        await logAudit(env.DB, authUser, verified ? 'VERIFY_VISIT' : 'UNVERIFY_VISIT', 'visits', id, `Verifikasi #${id}`);
+        return json({ ok: true, id, verified });
+      }
+
+      const visitIdMatch = pathname.match(/^\/api\/visits\/(\d+)$/);
+      if (visitIdMatch && method === 'PUT') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const id = Number(visitIdMatch[1]);
+        const b = await readJsonBody(request);
+        const status: VisitStatus = b.status === 'rujukan' ? 'rujukan' : b.status === 'tindak_lanjut' ? 'tindak_lanjut' : 'selesai';
+        const gender = b.gender === 'L' ? 'L' : 'P';
+        const age = b.age === null || b.age === '' || b.age === undefined ? null : Number(b.age);
+        const extra = b.extra && typeof b.extra === 'object' ? JSON.stringify(b.extra) : '{}';
+        await env.DB.prepare(
+          `UPDATE visits SET visit_date = ?, program_code = ?, village = ?, dusun_rt_rw = ?, patient_name = ?,
+            nik = ?, gender = ?, age = ?, phone = ?, officer_name = ?, category = ?,
+            findings = ?, action_taken = ?, status = ?, extra_json = ?, updated_at = datetime('now')
+           WHERE id = ?`
+        )
+          .bind(
+            String(b.visit_date || ''),
+            String(b.program_code || ''),
+            String(b.village || ''),
+            String(b.dusun_rt_rw || ''),
+            String(b.patient_name || ''),
+            String(b.nik || ''),
+            gender,
+            Number.isFinite(age) ? age : null,
+            String(b.phone || ''),
+            String(b.officer_name || ''),
+            String(b.category || ''),
+            String(b.findings || ''),
+            String(b.action_taken || ''),
+            status,
+            extra,
+            id
+          )
+          .run();
+        await logAudit(env.DB, authUser, 'UPDATE_VISIT', 'visits', id, `Ubah laporan #${id}`);
+        const updated = await env.DB.prepare(`SELECT * FROM visits WHERE id = ?`).bind(id).first<VisitRecord>();
+        return json({ item: updated });
+      }
+
+      if (visitIdMatch && method === 'DELETE') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const id = Number(visitIdMatch[1]);
+        await env.DB.prepare(`DELETE FROM visits WHERE id = ?`).bind(id).run();
+        await logAudit(env.DB, authUser, 'DELETE_VISIT', 'visits', id, `Hapus laporan #${id}`);
+        return json({ ok: true });
+      }
+
+      // Targets
+      if (pathname === '/api/targets' && method === 'GET') {
+        const now = new Date();
+        const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const ym = /^\d{4}-\d{2}$/.test(searchParams.get('month') || '') ? searchParams.get('month')! : defaultYm;
+        const rows = await env.DB.prepare(`SELECT program_code, target_count FROM program_targets WHERE year_month = ?`)
+          .bind(ym)
+          .all<{ program_code: string; target_count: number }>();
+        const map = new Map<string, number>();
+        for (const r of rows.results ?? []) map.set(r.program_code, Number(r.target_count));
+        return json({
+          yearMonth: ym,
+          targets: PROGRAMS.map((p) => ({
+            program_code: p.code,
+            name: p.name,
+            target_count: map.has(p.code) ? map.get(p.code)! : p.defaultTarget,
+          })),
+        });
+      }
+
+      if (pathname === '/api/targets' && method === 'PUT') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const b = await readJsonBody(request);
+        const ym = String(b.yearMonth || '');
+        const targets = Array.isArray(b.targets) ? b.targets : [];
+        if (!/^\d{4}-\d{2}$/.test(ym)) return json({ error: 'Format bulan tidak valid.' }, 400);
+        for (const item of targets) {
+          const code = String((item as Record<string, unknown>).program_code || '');
+          const count = Math.max(0, Number((item as Record<string, unknown>).target_count) || 0);
+          if (PROGRAM_CODES.includes(code as ProgramCode)) {
+            await env.DB.prepare(
+              `INSERT INTO program_targets (program_code, year_month, target_count, updated_at)
+               VALUES (?, ?, ?, datetime('now'))
+               ON CONFLICT(program_code, year_month) DO UPDATE SET target_count = excluded.target_count, updated_at = datetime('now')`
+            )
+              .bind(code, ym, count)
+              .run();
+          }
+        }
+        await logAudit(env.DB, authUser, 'UPDATE_TARGETS', 'program_targets', ym, `Update target ${ym}`);
+        return json({ ok: true });
+      }
+
+      // Staff
+      if (pathname === '/api/staff' && method === 'GET') {
+        const res = await env.DB.prepare(`SELECT * FROM staff_directory ORDER BY active DESC, name ASC`).all<Record<string, unknown>>();
+        const isAdmin = authUser?.role === 'admin';
+        const items = isAdmin
+          ? res.results
+          : res.results.map((r) => ({ ...r, nip: r.nip ? '••••••••' : '', phone: maskPhone(String(r.phone || '')) }));
+        return json({ items });
+      }
+
+      if (pathname === '/api/staff' && method === 'POST') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const s = await readJsonBody(request);
+        const res = await env.DB.prepare(
+          `INSERT INTO staff_directory (name, nip, role_title, program_focus, village_area, phone) VALUES (?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            String(s.name || ''),
+            String(s.nip || ''),
+            String(s.role_title || ''),
+            String(s.program_focus || 'semua'),
+            String(s.village_area || 'Semua Desa'),
+            String(s.phone || '')
+          )
+          .run();
+        return json({ ok: true, id: Number(res.meta?.last_row_id ?? 0) }, 201);
+      }
+
+      const staffIdMatch = pathname.match(/^\/api\/staff\/(\d+)$/);
+      if (staffIdMatch && method === 'DELETE') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        await env.DB.prepare(`DELETE FROM staff_directory WHERE id = ?`).bind(Number(staffIdMatch[1])).run();
+        return json({ ok: true });
+      }
+
+      // Settings
+      if (pathname === '/api/settings' && method === 'GET') {
+        const rows = await env.DB.prepare(`SELECT key, value FROM app_settings`).all<{ key: string; value: string }>();
+        const settings: Record<string, string> = {
+          puskesmas_name: 'UPT Puskesmas Kebonagung',
+          kepala_puskesmas: 'dr. H. Slamet Widodo',
+          nip_kepala: '19760512 200501 1 009',
+          alamat: 'Jl. Raya Pacitan–Lorok Km. 12, Kebonagung, Pacitan, Jawa Timur 63561',
+        };
+        for (const r of rows.results ?? []) settings[r.key] = r.value;
+        return json({ settings });
+      }
+
+      if (pathname === '/api/settings' && method === 'PUT') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const body = await readJsonBody(request);
+        for (const key of ['puskesmas_name', 'kepala_puskesmas', 'nip_kepala', 'alamat']) {
+          if (typeof body[key] === 'string') {
+            await env.DB.prepare(
+              `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+            )
+              .bind(key, body[key])
+              .run();
+          }
+        }
+        return json({ ok: true });
+      }
+
+      // Audit logs
+      if (pathname === '/api/audit-logs' && method === 'GET') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const rows = await env.DB.prepare(`SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100`).all();
+        return json({ items: rows.results });
+      }
+
+      // D1 status / test / export di dalam Worker
+      if (pathname === '/api/d1/test' && method === 'POST') {
+        if (!authUser || authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const start = Date.now();
+        const cnt = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM visits`).first<{ cnt: number }>();
+        return json({
+          configured: true,
+          missing: [],
+          ok: true,
+          latencyMs: Date.now() - start,
+          visitsCount: Number(cnt?.cnt ?? 0),
+        });
+      }
+
+      if (pathname === '/api/d1/templates' && method === 'GET') {
+        if (!authUser || authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        return json({
+          storageMode: 'cloudflare-d1',
+          envConfigured: { accountId: true, databaseId: true, apiToken: true },
+          schemaSql: '-- Sudah aktif langsung pada binding env.DB Cloudflare D1.',
+          wranglerToml: '-- Sudah terdeploy melalui wrangler.toml.',
+          workerTs: '-- Sudah berjalan langsung di Cloudflare Workers.',
+        });
+      }
+
+      return json({ error: 'Endpoint API tidak ditemukan.' }, 404);
+    } catch (err) {
+      console.error('Worker API error:', err);
+      return json({ error: 'Terjadi kesalahan pada server Cloudflare Worker.' }, 500);
+    }
   },
 };

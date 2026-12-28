@@ -152,6 +152,56 @@ class DatabaseClient {
     };
   }
 
+  public async testD1Connection(): Promise<{
+    configured: boolean;
+    missing: string[];
+    ok: boolean;
+    latencyMs?: number;
+    visitsCount?: number;
+    error?: string;
+  }> {
+    const missing: string[] = [];
+    if (!process.env.CLOUDFLARE_ACCOUNT_ID?.trim()) missing.push('CLOUDFLARE_ACCOUNT_ID');
+    if (!process.env.CLOUDFLARE_D1_DATABASE_ID?.trim()) missing.push('CLOUDFLARE_D1_DATABASE_ID');
+    if (!process.env.CLOUDFLARE_API_TOKEN?.trim()) missing.push('CLOUDFLARE_API_TOKEN');
+
+    if (missing.length > 0) {
+      return {
+        configured: false,
+        missing,
+        ok: false,
+        error: `Variabel server belum lengkap: ${missing.join(', ')}`,
+      };
+    }
+
+    const start = Date.now();
+    try {
+      await this.runD1('SELECT 1 as ok', []);
+      let visitsCount = 0;
+      try {
+        const res = await this.runD1<{ cnt: number }>('SELECT COUNT(*) as cnt FROM visits', []);
+        visitsCount = Number(res.results[0]?.cnt ?? 0);
+      } catch {
+        // Tabel visits mungkin belum dibuat di D1
+      }
+      return {
+        configured: true,
+        missing: [],
+        ok: true,
+        latencyMs: Date.now() - start,
+        visitsCount,
+      };
+    } catch (err) {
+      return {
+        configured: true,
+        missing: [],
+        ok: false,
+        latencyMs: Date.now() - start,
+        error: err instanceof Error ? err.message : 'Gagal terhubung ke Cloudflare D1.',
+      };
+    }
+  }
+
   public async query<T = Record<string, unknown>>(
     sql: string,
     params: unknown[] = []
