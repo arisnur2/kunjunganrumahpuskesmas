@@ -51,11 +51,15 @@ interface SessionPayload {
   exp: number;
 }
 
-const EPHEMERAL_FALLBACK = crypto.randomBytes(32).toString('hex');
+let ephemeralFallbackSecret: string | null = null;
 
 function getSessionSecret(env: WorkerEnv): string {
   const s = env.SESSION_SECRET?.trim();
-  return s && s.length >= 16 ? s : EPHEMERAL_FALLBACK;
+  if (s && s.length >= 16) return s;
+  if (!ephemeralFallbackSecret) {
+    ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralFallbackSecret;
 }
 
 function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
