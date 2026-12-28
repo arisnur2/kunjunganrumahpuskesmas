@@ -175,17 +175,27 @@ export default {
       return env.ASSETS.fetch(request);
     }
 
+    if (pathname === '/api/health' && method === 'GET') {
+      return json({
+        ok: true,
+        app: env.APP_NAME || 'Kunjungan Rumah Puskesmas Kebonagung Pacitan',
+        storageMode: env.DB ? 'cloudflare-d1' : 'unconfigured',
+        dbBound: Boolean(env.DB),
+      });
+    }
+
+    if (!env.DB) {
+      return json(
+        {
+          error:
+            'Binding D1 (DB) belum dipasang. Buka Cloudflare Dashboard → Workers & Pages → Settings → Bindings → Add → D1 database dengan Variable name: DB.',
+        },
+        503
+      );
+    }
+
     try {
       const authUser = verifyToken(request.headers.get('Authorization'), env);
-
-      // Health
-      if (pathname === '/api/health' && method === 'GET') {
-        return json({
-          ok: true,
-          app: env.APP_NAME || 'Kunjungan Rumah Puskesmas Kebonagung Pacitan',
-          storageMode: 'cloudflare-d1',
-        });
-      }
 
       // Auth status
       if (pathname === '/api/auth/status' && method === 'GET') {
