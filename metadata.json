@@ -1,0 +1,6 @@
+{
+  "name": "Kunjungan Rumah Puskesmas Kebonagung Pacitan",
+  "description": "Sistem pelaporan kunjungan rumah, rekap data bulanan, grafik tren harian, ekspor Excel, dan dashboard admin untuk UPT Puskesmas Kebonagung, Kabupaten Pacitan dengan arsitektur siap Cloudflare D1.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

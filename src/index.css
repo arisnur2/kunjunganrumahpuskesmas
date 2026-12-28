@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #F6F8F7;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #EFF3F1;
+  --color-border: #DDE4E0;
+  --color-border-strong: #C5D0CB;
+  --color-ink: #13201E;
+  --color-ink-secondary: #43534F;
+  --color-ink-muted: #657570;
+
+  --color-brand: #0F766E;
+  --color-brand-hover: #0D615B;
+  --color-brand-soft: #E8F3F1;
+
+  --color-status-done: #15803D;
+  --color-status-done-bg: #ECF7F0;
+  --color-status-followup: #B45309;
+  --color-status-followup-bg: #FEF6E7;
+  --color-status-referral: #BE123C;
+  --color-status-referral-bg: #FDEEEF;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Scrollbar refinements */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5d0;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a5b4ad;
+}
+
+/* Print layout for Laporan Bulanan Puskesmas */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-sheet {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  table {
+    font-size: 10px !important;
+    border-collapse: collapse !important;
+  }
+
+  th,
+  td {
+    border: 1px solid #999999 !important;
+    padding: 4px 6px !important;
+  }
+}
+
+.print-only {
+  display: none;
+}
