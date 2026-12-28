@@ -1104,7 +1104,7 @@ async function startServer() {
       const lines: string[] = [
         '-- Dump Migrasi Cloudflare D1: Kunjungan Rumah Puskesmas Kebonagung Pacitan',
         `-- Dibuat pada: ${new Date().toISOString()}`,
-        '-- Jalankan: npx wrangler d1 execute pkm-kebonagung-kunjungan --remote --file=./dump-d1-pkm-kebonagung.sql',
+        '-- Jalankan: npx wrangler d1 execute kunjuganrumahpkm --remote --file=./dump-d1-pkm-kebonagung.sql',
         '',
         schemaSql.trim(),
         '',

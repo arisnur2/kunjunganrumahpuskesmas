@@ -8,6 +8,11 @@ directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "kunjuganrumahpkm"
+database_id = "fb00bbf1-6573-4b78-a6b7-d68e93e49ed9"
+
 [vars]
 APP_NAME = "Kunjungan Rumah Puskesmas Kebonagung Pacitan"
 PUSKESMAS_CODE = "3501050101"

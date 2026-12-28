@@ -703,8 +703,7 @@ export function AdminPanelView({
                   handleCopy(
                     'wrangler-cmd',
                     [
-                      'npx wrangler d1 create pkm-kebonagung-kunjungan',
-                      'npx wrangler d1 execute pkm-kebonagung-kunjungan --remote --file=./dump-d1-pkm-kebonagung.sql',
+                      'npx wrangler d1 execute kunjuganrumahpkm --remote --file=./dump-d1-pkm-kebonagung.sql',
                     ].join('\n')
                   )
                 }
@@ -719,17 +718,14 @@ export function AdminPanelView({
               </button>
             </div>
             <ol className="text-xs text-[#43534F] space-y-1.5 list-decimal list-inside leading-relaxed">
-              <li>Buat database D1 baru di dashboard Cloudflare atau via perintah Wrangler di bawah.</li>
-              <li>Klik <strong>Unduh Dump SQL Lengkap</strong> lalu impor ke database D1 Anda agar skema tabel, akun login ter-hash, dan data awal langsung tersimpan di D1.</li>
-              <li>Tambahkan <strong>CLOUDFLARE_ACCOUNT_ID</strong>, <strong>CLOUDFLARE_D1_DATABASE_ID</strong>, dan <strong>CLOUDFLARE_API_TOKEN</strong> (izin D1 Edit) di pengaturan rahasia server (Secrets).</li>
-              <li>Klik <strong>Uji Koneksi D1</strong> untuk memastikan server sudah membaca dan menulis langsung ke Cloudflare D1.</li>
+              <li>Database D1 <strong>kunjuganrumahpkm</strong> sudah terpasang otomatis di <code>wrangler.toml</code> (binding <code>DB</code>).</li>
+              <li>Klik <strong>Unduh Dump SQL Lengkap</strong> lalu impor ke database D1 <strong>kunjuganrumahpkm</strong> agar skema tabel, akun login ter-hash, dan data awal langsung tersimpan di D1.</li>
+              <li>(Untuk preview lokal di AI Studio) Tambahkan <strong>CLOUDFLARE_ACCOUNT_ID</strong>, <strong>CLOUDFLARE_D1_DATABASE_ID</strong>, dan <strong>CLOUDFLARE_API_TOKEN</strong> di pengaturan Secrets.</li>
+              <li>Klik <strong>Uji Koneksi D1</strong> untuk memastikan server terhubung langsung ke Cloudflare D1.</li>
             </ol>
             <pre className="p-3.5 text-[11px] font-mono leading-relaxed text-[#0F2C29] bg-[#F3F6F5] border border-[#DDE4E0] rounded-xl overflow-x-auto">
-              <code>{`# 1. Buat database Cloudflare D1
-npx wrangler d1 create pkm-kebonagung-kunjungan
-
-# 2. Impor skema & seluruh data ke Cloudflare D1 remote
-npx wrangler d1 execute pkm-kebonagung-kunjungan --remote --file=./dump-d1-pkm-kebonagung.sql`}</code>
+              <code>{`# Impor skema & seluruh data ke database D1 kunjuganrumahpkm
+npx wrangler d1 execute kunjuganrumahpkm --remote --file=./dump-d1-pkm-kebonagung.sql`}</code>
             </pre>
           </section>
 

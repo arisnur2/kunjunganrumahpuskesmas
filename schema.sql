@@ -1,8 +1,7 @@
 -- Skema Database Cloudflare D1 (SQLite)
 -- Aplikasi: Kunjungan Rumah Puskesmas Kebonagung Pacitan
 -- Jalankan di Cloudflare D1:
---   npx wrangler d1 create pkm-kebonagung-kunjungan
---   npx wrangler d1 execute pkm-kebonagung-kunjungan --file=./schema.sql
+--   npx wrangler d1 execute kunjuganrumahpkm --remote --file=./schema.sql
 
 PRAGMA foreign_keys = ON;
 
