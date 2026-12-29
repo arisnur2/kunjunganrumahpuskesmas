@@ -3,6 +3,8 @@ import {
   PROGRAMS,
   STATUS_META,
   STBM_PILLARS,
+  TB_SCREENING_FIELDS,
+  TTV_FIELDS,
   buildProgramMap,
   formatYearMonthLabel,
   parseStbmPillars,
@@ -209,10 +211,16 @@ export function exportMonthlyWorkbook(params: {
         : extraObj.stbm_kriteria
           ? [`STBM 5 Pilar: ${extraObj.stbm_kriteria}`]
           : [];
+    const tbExtra = TB_SCREENING_FIELDS.filter(
+      (tf) => !(prog?.extraFields ?? []).some((f) => f.key === tf.key) && extraObj[tf.key]
+    ).map((tf) => `${tf.label}: ${extraObj[tf.key]}`);
+    const ttvExtra = TTV_FIELDS.filter((f) => extraObj[f.key]).map(
+      (f) => `${f.label}: ${extraObj[f.key]} ${f.unit}`
+    );
     const critExtra = customCriteria
       .filter((c) => (c.scope === 'semua' || !c.scope || c.scope === v.program_code) && extraObj[c.key])
       .map((c) => `${c.label}: ${extraObj[c.key]}`);
-    const extraSummary = [...progExtra, ...stbmExtra, ...critExtra].join(' | ');
+    const extraSummary = [...ttvExtra, ...progExtra, ...tbExtra, ...stbmExtra, ...critExtra].join(' | ');
 
     detailRows.push([
       idx + 1,

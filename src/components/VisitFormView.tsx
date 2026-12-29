@@ -2,9 +2,12 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, AlertCircle, Lock } from 'lucide-react';
 import {
   PROGRAMS,
+  TB_SCREENING_FIELDS,
+  TTV_FIELDS,
   VILLAGES,
   buildProgramMap,
   buildStbmExtraFields,
+  calculateBmi,
   combineDusunRtRw,
   getCriteriaForProgram,
   getTodayIso,
@@ -491,10 +494,48 @@ export function VisitFormView({
           </div>
         </div>
 
+        {/* TTV: Tanda-Tanda Vital & Antropometri */}
+        <div className="pt-5 border-t border-[#EFF3F1]">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <h3 className="font-display text-sm font-semibold text-[#13201E]">
+              3. Pemeriksaan TTV (Tensi, Nadi, Suhu, TB, BB, LP)
+            </h3>
+            {(() => {
+              const bmi = calculateBmi(extra.ttv_tb, extra.ttv_bb);
+              if (!bmi) return null;
+              return (
+                <span className="text-[11px] font-medium text-[#0F766E] tabular-nums">
+                  IMT: <strong>{bmi.value.toFixed(1)}</strong> ({bmi.category})
+                </span>
+              );
+            })()}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {TTV_FIELDS.map((field) => (
+              <div key={field.key}>
+                <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                  {field.label}
+                  <span className="text-[10px] font-normal text-[#657570] ml-1">
+                    ({field.unit})
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  inputMode={field.inputMode ?? 'text'}
+                  value={extra[field.key] ?? ''}
+                  onChange={(e) => setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  placeholder={field.placeholder}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E] tabular-nums"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Dynamic Program-Specific Fields */}
         <div className="pt-5 border-t border-[#EFF3F1]">
           <h3 className="font-display text-sm font-semibold text-[#13201E] mb-4">
-            3. Indikator Khusus {activeDef.name}
+            4. Indikator Khusus {activeDef.name}
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {activeDef.extraFields.map((field) => (
@@ -524,6 +565,27 @@ export function VisitFormView({
                     className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                   />
                 )}
+              </div>
+            ))}
+            {TB_SCREENING_FIELDS.filter(
+              (tf) => !activeDef.extraFields.some((f) => f.key === tf.key)
+            ).map((field) => (
+              <div key={field.key}>
+                <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                  {field.label}
+                </label>
+                <select
+                  value={extra[field.key] ?? ''}
+                  onChange={(e) => setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                >
+                  <option value="">-- Pilih --</option>
+                  {field.options?.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
               </div>
             ))}
             {applicableCriteria.map((crit) => (
@@ -560,7 +622,7 @@ export function VisitFormView({
         {/* Findings & Actions */}
         <div className="pt-5 border-t border-[#EFF3F1] space-y-4">
           <h3 className="font-display text-sm font-semibold text-[#13201E]">
-            4. Temuan Lapangan & Tindak Lanjut
+            5. Temuan Lapangan & Tindak Lanjut
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -627,7 +689,7 @@ export function VisitFormView({
           <AttachmentUploadField
             items={pendingFiles}
             onChange={setPendingFiles}
-            title="5. Upload Foto & Dokumen Kunjungan"
+            title="6. Upload Foto & Dokumen Kunjungan"
           />
         </div>
 

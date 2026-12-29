@@ -76,6 +76,70 @@ export interface AppConfigPayload {
   settings: Record<string, string>;
 }
 
+export const TB_SCREENING_FIELDS: ProgramExtraField[] = [
+  {
+    key: 'skrining_tb',
+    label: 'Skrining TB',
+    type: 'select',
+    options: [
+      'Tidak Dilakukan',
+      'Dilakukan — Negatif / Tidak Bergejala',
+      'Dilakukan — Terduga TB',
+    ],
+  },
+  {
+    key: 'sampel_tcm',
+    label: 'Sampel TCM',
+    type: 'select',
+    options: [
+      'Tidak Diambil',
+      'Diambil / Dikirim TCM',
+      'Menunggu Hasil',
+      'Hasil Negatif (MTB Not Detected)',
+      'Hasil Positif (MTB Detected)',
+    ],
+  },
+];
+
+export const TTV_FIELDS: Array<{
+  key: string;
+  label: string;
+  unit: string;
+  placeholder: string;
+  inputMode?: 'text' | 'numeric' | 'decimal';
+}> = [
+  { key: 'ttv_tensi', label: 'Tensi', unit: 'mmHg', placeholder: 'Contoh: 120/80', inputMode: 'text' },
+  { key: 'ttv_nadi', label: 'Nadi', unit: 'x/mnt', placeholder: 'Contoh: 80', inputMode: 'numeric' },
+  { key: 'ttv_suhu', label: 'Suhu', unit: '°C', placeholder: 'Contoh: 36.5', inputMode: 'decimal' },
+  { key: 'ttv_tb', label: 'TB (Tinggi Badan)', unit: 'cm', placeholder: 'Contoh: 160', inputMode: 'decimal' },
+  { key: 'ttv_bb', label: 'BB (Berat Badan)', unit: 'kg', placeholder: 'Contoh: 60', inputMode: 'decimal' },
+  { key: 'ttv_lp', label: 'LP (Lingkar Perut)', unit: 'cm', placeholder: 'Contoh: 82', inputMode: 'decimal' },
+];
+
+export function calculateBmi(
+  tbCmRaw: string | undefined,
+  bbKgRaw: string | undefined
+): { value: number; category: string } | null {
+  const tb = Number(String(tbCmRaw ?? '').replace(',', '.').trim());
+  const bb = Number(String(bbKgRaw ?? '').replace(',', '.').trim());
+  if (!Number.isFinite(tb) || !Number.isFinite(bb) || tb < 30 || tb > 250 || bb < 1 || bb > 300) {
+    return null;
+  }
+  const m = tb / 100;
+  const bmi = bb / (m * m);
+  if (!Number.isFinite(bmi)) return null;
+  const rounded = Math.round(bmi * 10) / 10;
+  const category =
+    rounded < 18.5
+      ? 'Kurus'
+      : rounded < 25
+        ? 'Normal'
+        : rounded < 27
+          ? 'Gemuk Ringan'
+          : 'Obesitas';
+  return { value: rounded, category };
+}
+
 export const PROGRAMS: ProgramDef[] = [
   {
     code: 'kia',
@@ -142,14 +206,15 @@ export const PROGRAMS: ProgramDef[] = [
     name: 'Kunjungan TB',
     shortName: 'TB',
     cluster: 'Klaster 4 · Penyakit Menular',
-    description: 'Investigasi kontak erat pasien TBC, pemantauan minum obat (PMO), serta pengambilan sampel dahak/sputum.',
+    description: 'Investigasi kontak erat pasien TBC, pemantauan minum obat (PMO), skrining TB, serta pengambilan sampel dahak/TCM.',
     chartColor: '#DC2626',
     defaultTarget: 28,
-    categories: ['Investigasi Kontak', 'Pemantauan Minum Obat (PMO)', 'Suspek / Terduga TB', 'Mangkrak / LTFU', 'Edukasi Etika Batuk'],
+    categories: ['Investigasi Kontak', 'Pemantauan Minum Obat (PMO)', 'Suspek / Terduga TB', 'Skrining TB', 'Sampel TCM', 'Mangkrak / LTFU', 'Edukasi Etika Batuk'],
     extraFields: [
       { key: 'status_pengobatan', label: 'Status Pasien TB', type: 'select', options: ['Kontak Erat', 'Terduga / Suspek', 'Pengobatan Tahap Awal', 'Pengobatan Lanjutan', 'Sembuh / Lengkap'] },
       { key: 'jumlah_kontak', label: 'Jumlah Kontak Diperiksa', type: 'number', placeholder: 'Contoh: 3' },
       { key: 'status_pmo', label: 'Peran PMO', type: 'select', options: ['Aktif Memantau', 'Perlu Pembinaan', 'Tidak Ada PMO'] },
+      ...TB_SCREENING_FIELDS,
     ],
   },
   {

@@ -11,9 +11,12 @@ import {
 } from 'lucide-react';
 import {
   PROGRAMS,
+  TB_SCREENING_FIELDS,
+  TTV_FIELDS,
   VILLAGES,
   buildProgramMap,
   buildStbmExtraFields,
+  calculateBmi,
   combineDusunRtRw,
   formatDateId,
   getCriteriaForProgram,
@@ -647,6 +650,29 @@ export function KaderVisitView({
                         )}
                       </div>
                     ))}
+                    {TB_SCREENING_FIELDS.filter(
+                      (tf) => !activeDef.extraFields.some((f) => f.key === tf.key)
+                    ).map((field) => (
+                      <div key={field.key}>
+                        <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                          {field.label}
+                        </label>
+                        <select
+                          value={extra[field.key] ?? ''}
+                          onChange={(e) =>
+                            setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))
+                          }
+                          className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                        >
+                          <option value="">-- Pilih --</option>
+                          {field.options?.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
                     {applicableCriteria.map((crit) => (
                       <div key={`crit_${crit.key}`}>
                         <label className="block text-xs font-medium text-[#43534F] mb-1.5">
@@ -678,6 +704,46 @@ export function KaderVisitView({
                       />
                     </div>
                   )}
+
+                  {/* TTV: Tensi, Nadi, Suhu, TB, BB, LP */}
+                  <div className="mt-5 pt-4 border-t border-[#EFF3F1]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <h4 className="text-xs font-semibold text-[#13201E]">
+                        Pemeriksaan TTV (Tensi, Nadi, Suhu, TB, BB, LP)
+                      </h4>
+                      {(() => {
+                        const bmi = calculateBmi(extra.ttv_tb, extra.ttv_bb);
+                        if (!bmi) return null;
+                        return (
+                          <span className="text-[11px] font-medium text-[#0F766E] tabular-nums">
+                            IMT: <strong>{bmi.value.toFixed(1)}</strong> ({bmi.category})
+                          </span>
+                        );
+                      })()}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                      {TTV_FIELDS.map((field) => (
+                        <div key={field.key}>
+                          <label className="block text-[11px] font-medium text-[#43534F] mb-1">
+                            {field.label}
+                            <span className="text-[10px] font-normal text-[#657570] ml-1">
+                              ({field.unit})
+                            </span>
+                          </label>
+                          <input
+                            type="text"
+                            inputMode={field.inputMode ?? 'text'}
+                            value={extra[field.key] ?? ''}
+                            onChange={(e) =>
+                              setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))
+                            }
+                            placeholder={field.placeholder}
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E] tabular-nums"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </>
               )}
             </div>

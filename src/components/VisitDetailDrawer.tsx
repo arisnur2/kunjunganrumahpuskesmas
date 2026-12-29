@@ -16,7 +16,10 @@ import {
   PROGRAMS,
   STATUS_META,
   STBM_PILLARS,
+  TB_SCREENING_FIELDS,
+  TTV_FIELDS,
   buildProgramMap,
+  calculateBmi,
   formatDateId,
   formatFileSize,
   isPreviewableImageMime,
@@ -276,6 +279,36 @@ export function VisitDetailDrawer({
             </dl>
           </section>
 
+          {(() => {
+            const filledTtv = TTV_FIELDS.filter((f) => String(extra[f.key] ?? '').trim() !== '');
+            if (filledTtv.length === 0) return null;
+            const bmi = calculateBmi(extra.ttv_tb, extra.ttv_bb);
+            return (
+              <section className="pt-4 border-t border-[#EFF3F1]">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h3 className="text-xs font-semibold text-[#657570]">
+                    Pemeriksaan TTV (Tanda-Tanda Vital & Antropometri)
+                  </h3>
+                  {bmi && (
+                    <span className="text-[11px] font-medium text-[#0F766E] tabular-nums">
+                      IMT: <strong>{bmi.value.toFixed(1)}</strong> ({bmi.category})
+                    </span>
+                  )}
+                </div>
+                <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                  {TTV_FIELDS.map((f) => (
+                    <div key={f.key} className="py-2.5 px-3 rounded-lg bg-[#F6F8F7]">
+                      <dt className="text-[#657570] text-[11px]">{f.label}</dt>
+                      <dd className="font-medium text-[#13201E] mt-0.5 tabular-nums">
+                        {extra[f.key] ? `${extra[f.key]} ${f.unit}` : '-'}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            );
+          })()}
+
           {prog && prog.extraFields.length > 0 && (
             <section className="pt-4 border-t border-[#EFF3F1]">
               <h3 className="text-xs font-semibold text-[#657570] mb-3">
@@ -291,6 +324,28 @@ export function VisitDetailDrawer({
               </dl>
             </section>
           )}
+
+          {(() => {
+            const tbOnlyFields = TB_SCREENING_FIELDS.filter(
+              (tf) => !(prog?.extraFields ?? []).some((f) => f.key === tf.key) && extra[tf.key]
+            );
+            if (tbOnlyFields.length === 0) return null;
+            return (
+              <section className="pt-4 border-t border-[#EFF3F1]">
+                <h3 className="text-xs font-semibold text-[#657570] mb-3">
+                  Skrining TB & Sampel TCM
+                </h3>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {tbOnlyFields.map((f) => (
+                    <div key={f.key} className="py-2.5 px-3 rounded-lg bg-[#F6F8F7]">
+                      <dt className="text-[#657570] text-[11px]">{f.label}</dt>
+                      <dd className="font-medium text-[#13201E] mt-0.5">{extra[f.key]}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            );
+          })()}
 
           {stbmPillars.length > 0 && (
             <section className="pt-4 border-t border-[#EFF3F1]">
