@@ -1,4 +1,4 @@
-name = "kunjungan-rumah-pkm-kebonagung"
+name = "kunjunganrumahpuskesmas"
 main = "worker/index.ts"
 compatibility_date = "2025-02-01"
 compatibility_flags = ["nodejs_compat"]
