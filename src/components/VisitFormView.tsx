@@ -147,39 +147,41 @@ export function VisitFormView({
     }
   };
 
+  if (!currentUser) {
+    return (
+      <div className="max-w-2xl bg-white border border-[#DDE4E0] rounded-2xl p-8 sm:p-10 text-center mx-auto my-6">
+        <div className="w-12 h-12 rounded-2xl bg-[#E8F3F1] text-[#0F766E] flex items-center justify-center mx-auto">
+          <Lock className="w-5 h-5" />
+        </div>
+        <h2 className="mt-4 font-display text-xl font-semibold text-[#13201E]">
+          Login Diperlukan untuk Entri Kunjungan
+        </h2>
+        <p className="mt-2 text-sm text-[#657570] max-w-md mx-auto leading-relaxed">
+          Untuk menjaga akurasi dan keamanan data pasien, formulir entri kunjungan hanya dapat
+          diakses setelah Anda login sebagai Karyawan/Pemegang Program atau Admin.
+        </p>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => onRequestAuth('karyawan')}
+            className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D615B] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Login Karyawan
+          </button>
+          <button
+            type="button"
+            onClick={() => onRequestAuth('admin')}
+            className="px-5 py-2.5 text-xs font-medium text-[#0F766E] bg-white border border-[#0F766E]/35 hover:bg-[#E8F3F1] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Login Admin
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 max-w-5xl">
-      {!currentUser && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 bg-white border border-[#DDE4E0] rounded-xl">
-          <div className="flex items-start gap-3">
-            <Lock className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm font-medium text-[#13201E]">
-                Masuk diperlukan untuk menyimpan laporan kunjungan
-              </p>
-              <p className="text-xs text-[#657570] mt-0.5">
-                Formulir dapat Anda isi terlebih dahulu. Saat menyimpan, silakan masuk sebagai Admin atau Pemegang Program.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onRequestAuth('karyawan')}
-              className="px-4 py-2 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#0D615B] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Login Karyawan
-            </button>
-            <button
-              type="button"
-              onClick={() => onRequestAuth('admin')}
-              className="px-4 py-2 text-xs font-medium text-[#0F766E] bg-white border border-[#0F766E]/35 hover:bg-[#E8F3F1] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Login Admin
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Program selector */}
       <section className="bg-white border border-[#DDE4E0] rounded-xl p-5 sm:p-6">
