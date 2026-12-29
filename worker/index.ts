@@ -553,8 +553,9 @@ export default {
         return json({ token: await createToken(payload, env), user: { email: user.email, name: user.name, role: user.role } });
       }
 
-      // Summary
+      // Summary (wajib login)
       if (pathname === '/api/summary' && method === 'GET') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
         const now = new Date();
         const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const rawMonth = searchParams.get('month') || defaultYm;
@@ -698,8 +699,9 @@ export default {
         });
       }
 
-      // Visits list
+      // Visits list (wajib login)
       if (pathname === '/api/visits' && method === 'GET') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
         const month = searchParams.get('month') || '';
         const program = searchParams.get('program') || 'semua';
         const village = searchParams.get('village') || 'semua';
@@ -857,8 +859,9 @@ export default {
         return json({ ok: true });
       }
 
-      // Targets
+      // Targets (wajib login)
       if (pathname === '/api/targets' && method === 'GET') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
         const now = new Date();
         const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const ym = /^\d{4}-\d{2}$/.test(searchParams.get('month') || '') ? searchParams.get('month')! : defaultYm;
@@ -901,8 +904,9 @@ export default {
         return json({ ok: true });
       }
 
-      // Staff
+      // Staff (wajib login)
       if (pathname === '/api/staff' && method === 'GET') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
         const res = await env.DB.prepare(`SELECT * FROM staff_directory ORDER BY active DESC, name ASC`).all<Record<string, unknown>>();
         const isAdmin = authUser?.role === 'admin';
         const items = isAdmin
@@ -938,7 +942,7 @@ export default {
         return json({ ok: true });
       }
 
-      // Settings
+      // Settings (publik hanya nama & alamat instansi)
       if (pathname === '/api/settings' && method === 'GET') {
         const rows = await env.DB.prepare(
           `SELECT key, value FROM app_settings WHERE key NOT LIKE '\\_%' ESCAPE '\\'`
@@ -950,6 +954,14 @@ export default {
           alamat: 'Jl. Raya Pacitan–Lorok Km. 12, Kebonagung, Pacitan, Jawa Timur 63561',
         };
         for (const r of rows.results ?? []) settings[r.key] = r.value;
+        if (!authUser) {
+          return json({
+            settings: {
+              puskesmas_name: settings.puskesmas_name,
+              alamat: settings.alamat,
+            },
+          });
+        }
         return json({ settings });
       }
 

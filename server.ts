@@ -405,8 +405,8 @@ async function startServer() {
     }
   });
 
-  // Ringkasan & Statistik Bulanan + Grafik Tren Harian + Matriks Program x Desa
-  app.get('/api/summary', async (req, res) => {
+  // Ringkasan & Statistik Bulanan + Grafik Tren Harian + Matriks Program x Desa (wajib login)
+  app.get('/api/summary', requireAuth, async (req, res) => {
     try {
       const now = new Date();
       const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -625,8 +625,8 @@ async function startServer() {
     }
   });
 
-  // Daftar kunjungan (NIK & HP disamarkan untuk non-admin)
-  app.get('/api/visits', optionalAuth, async (req, res) => {
+  // Daftar kunjungan (wajib login; NIK & HP tetap disamarkan untuk non-admin)
+  app.get('/api/visits', requireAuth, async (req, res) => {
     try {
       const month = String(req.query.month || '');
       const program = String(req.query.program || 'semua');
@@ -875,8 +875,8 @@ async function startServer() {
     }
   });
 
-  // Target bulanan
-  app.get('/api/targets', async (req, res) => {
+  // Target bulanan (wajib login)
+  app.get('/api/targets', requireAuth, async (req, res) => {
     try {
       const now = new Date();
       const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -936,8 +936,8 @@ async function startServer() {
     }
   });
 
-  // Direktori petugas / kader
-  app.get('/api/staff', optionalAuth, async (req, res) => {
+  // Direktori petugas / kader (wajib login)
+  app.get('/api/staff', requireAuth, async (req, res) => {
     try {
       const rows = await db.query<{
         id: number;
@@ -1000,10 +1000,12 @@ async function startServer() {
     }
   });
 
-  // Pengaturan Puskesmas untuk Kop Laporan
-  app.get('/api/settings', async (_req, res) => {
+  // Pengaturan Puskesmas untuk Kop Laporan (publik hanya nama & alamat)
+  app.get('/api/settings', optionalAuth, async (req, res) => {
     try {
-      const rows = await db.query<{ key: string; value: string }>(`SELECT key, value FROM app_settings`);
+      const rows = await db.query<{ key: string; value: string }>(
+        `SELECT key, value FROM app_settings WHERE key NOT LIKE '\\_%' ESCAPE '\\'`
+      );
       const settings: Record<string, string> = {
         puskesmas_name: 'UPT Puskesmas Kebonagung',
         kepala_puskesmas: 'dr. H. Slamet Widodo',
@@ -1012,6 +1014,15 @@ async function startServer() {
       };
       for (const r of rows.results) {
         settings[r.key] = r.value;
+      }
+      if (!req.authUser) {
+        res.json({
+          settings: {
+            puskesmas_name: settings.puskesmas_name,
+            alamat: settings.alamat,
+          },
+        });
+        return;
       }
       res.json({ settings });
     } catch (err) {

@@ -140,6 +140,15 @@ export default function App() {
     }
   }, [yearMonth, tableFilters, showToast]);
 
+  const loadPublicSettings = useCallback(async () => {
+    try {
+      const settingsRes = await api.getSettings();
+      setSettings(settingsRes.settings);
+    } catch {
+      // biarkan state default
+    }
+  }, []);
+
   const loadReferenceData = useCallback(async () => {
     try {
       const [staffRes, settingsRes] = await Promise.all([api.getStaff(), api.getSettings()]);
@@ -156,16 +165,23 @@ export default function App() {
 
   useEffect(() => {
     loadAuthStatus();
+    loadPublicSettings();
+  }, [loadAuthStatus, loadPublicSettings]);
+
+  useEffect(() => {
+    if (!currentUser) return;
     loadReferenceData();
-  }, [loadAuthStatus, loadReferenceData]);
+  }, [currentUser, loadReferenceData]);
 
   useEffect(() => {
+    if (!currentUser) return;
     loadSummary();
-  }, [loadSummary]);
+  }, [currentUser, loadSummary]);
 
   useEffect(() => {
+    if (!currentUser) return;
     loadVisits();
-  }, [loadVisits]);
+  }, [currentUser, loadVisits]);
 
   const handleExportExcel = async () => {
     try {
@@ -204,11 +220,15 @@ export default function App() {
   const handleLogout = () => {
     setAuthToken(null);
     setCurrentUser(null);
+    setSummary(null);
+    setVisits([]);
+    setVisitsTotal(0);
+    setVisitsRedacted(true);
+    setStaff([]);
     setEditingVisit(null);
     setSelectedVisit(null);
     setActiveTab('overview');
-    loadVisits();
-    loadReferenceData();
+    loadPublicSettings();
     showToast('Anda telah keluar dari sesi.');
   };
 
@@ -282,9 +302,6 @@ export default function App() {
     return (
       <>
         <LandingView
-          yearMonth={yearMonth}
-          summary={summary}
-          loading={loadingSummary}
           needsSetup={needsSetup}
           puskesmasName={settings.puskesmas_name || 'UPT Puskesmas Kebonagung'}
           alamat={
