@@ -41,14 +41,18 @@ interface WorkerEnv {
   ADMIN_PASSWORD?: string;
   PJPROGRAM_USER?: string;
   PJPROGRAM_PASSWORD?: string;
+  KADER_USER?: string;
+  KADER_PASSWORD?: string;
   SESSION_SECRET?: string;
 }
+
+type UserRole = 'admin' | 'petugas' | 'kader';
 
 interface SessionPayload {
   userId: number;
   email: string;
   name: string;
-  role: 'admin' | 'petugas';
+  role: UserRole;
   exp: number;
 }
 
@@ -62,12 +66,17 @@ const DEFAULT_PJ_SEED = {
   salt: '2150b97f7e59cd209ddc2fbdbbfa9e4f',
 };
 
+const DEFAULT_KADER_SEED = {
+  hash: 'pbkdf2$50000$61bbb108cf88a07c628a81650b6d50f1c6222a57bbd19f309b0cf4cfea2632ab',
+  salt: '89a48b443f5493565acc231441b8f996',
+};
+
 const SCHEMA_STATEMENTS: string[] = [
   `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'petugas')) DEFAULT 'petugas',
+    role TEXT NOT NULL CHECK (role IN ('admin', 'petugas', 'kader')) DEFAULT 'petugas',
     nip TEXT DEFAULT '',
     jabatan TEXT DEFAULT '',
     password_hash TEXT NOT NULL,
@@ -165,6 +174,10 @@ async function ensureSchemaAndSeed(env: WorkerEnv): Promise<void> {
       const pjHash = env.PJPROGRAM_PASSWORD?.trim()
         ? await hashPassword(env.PJPROGRAM_PASSWORD.trim())
         : DEFAULT_PJ_SEED;
+      const kaderUser = (env.KADER_USER?.trim() || 'kaderpkm').toLowerCase();
+      const kaderHash = env.KADER_PASSWORD?.trim()
+        ? await hashPassword(env.KADER_PASSWORD.trim())
+        : DEFAULT_KADER_SEED;
 
       const coreSeeds: D1PreparedStatement[] = [
         db
@@ -191,6 +204,47 @@ async function ensureSchemaAndSeed(env: WorkerEnv): Promise<void> {
       } else {
         for (const s of coreSeeds) await s.run();
       }
+
+      // Seed akun kaderpkm (periksa skema tabel users terlebih dahulu karena SQLite INSERT OR IGNORE diam-diam melewati CHECK constraint!)
+      const tableMeta = await db
+        .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'`)
+        .first<{ sql: string }>();
+      const usersSql = String(tableMeta?.sql ?? '');
+      if (usersSql && !usersSql.toLowerCase().includes("'kader'")) {
+        const migrateStmts = [
+          db.prepare(`DROP TABLE IF EXISTS users_new`),
+          db.prepare(`CREATE TABLE users_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'petugas', 'kader')) DEFAULT 'petugas',
+            nip TEXT DEFAULT '',
+            jabatan TEXT DEFAULT '',
+            password_hash TEXT NOT NULL,
+            password_salt TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          )`),
+          db.prepare(
+            `INSERT INTO users_new (id, email, name, role, nip, jabatan, password_hash, password_salt, active, created_at)
+             SELECT id, email, name, role, nip, jabatan, password_hash, password_salt, active, created_at FROM users`
+          ),
+          db.prepare(`DROP TABLE users`),
+          db.prepare(`ALTER TABLE users_new RENAME TO users`),
+        ];
+        if (typeof db.batch === 'function') {
+          await db.batch(migrateStmts);
+        } else {
+          for (const ms of migrateStmts) await ms.run();
+        }
+      }
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
+           VALUES (?, 'Kader Puskesmas Kebonagung', 'kader', 'Kader Kunjungan Rumah', ?, ?)`
+        )
+        .bind(kaderUser, kaderHash.hash, kaderHash.salt)
+        .run();
 
       // Seed direktori petugas & target default secara aman (tidak menghalangi login jika terjadi error)
       try {
@@ -362,7 +416,7 @@ async function verifyToken(authHeader: string | null, env: WorkerEnv): Promise<S
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as SessionPayload;
     if (!parsed || parsed.exp < Date.now()) return null;
-    if (parsed.role !== 'admin' && parsed.role !== 'petugas') return null;
+    if (parsed.role !== 'admin' && parsed.role !== 'petugas' && parsed.role !== 'kader') return null;
     return parsed;
   } catch {
     return null;
@@ -509,16 +563,24 @@ export default {
         const email = String(body.email || '').trim().toLowerCase();
         const password = String(body.password || '');
         const expectedRole =
-          body.expectedRole === 'admin' || body.expectedRole === 'petugas'
-            ? (body.expectedRole as 'admin' | 'petugas')
+          body.expectedRole === 'admin' || body.expectedRole === 'petugas' || body.expectedRole === 'kader'
+            ? (body.expectedRole as UserRole)
             : undefined;
         if (!email || !password) {
           return json({ error: 'Email/username dan password wajib diisi.' }, 400);
         }
 
-        const wrongPortal = (actualRole: 'admin' | 'petugas'): Response | null => {
+        const wrongPortal = (actualRole: UserRole): Response | null => {
           if (!expectedRole || expectedRole === actualRole) return null;
-          if (actualRole === 'petugas' && expectedRole === 'admin') {
+          if (actualRole === 'kader') {
+            return json(
+              {
+                error: 'Akun ini adalah akun Kader. Silakan masuk melalui menu Login Kader.',
+              },
+              403
+            );
+          }
+          if (actualRole === 'petugas') {
             return json(
               {
                 error:
@@ -552,6 +614,14 @@ export default {
           return json({ token: await createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
         }
 
+        const envKader = (env.KADER_USER?.trim() || 'kaderpkm').toLowerCase();
+        if (env.KADER_PASSWORD?.trim() && email === envKader && verifyPlainSecret(password, env.KADER_PASSWORD)) {
+          const mismatch = wrongPortal('kader');
+          if (mismatch) return mismatch;
+          const payload = { userId: 0, email: envKader, name: 'Kader Puskesmas Kebonagung', role: 'kader' as const };
+          return json({ token: await createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
+        }
+
         const user = await env.DB.prepare(
           `SELECT id, email, name, role, password_hash, password_salt, active FROM users WHERE LOWER(TRIM(email)) = ?`
         )
@@ -560,7 +630,7 @@ export default {
             id: number;
             email: string;
             name: string;
-            role: 'admin' | 'petugas';
+            role: UserRole;
             password_hash: string;
             password_salt: string;
             active: number;
@@ -577,9 +647,10 @@ export default {
         return json({ token: await createToken(payload, env), user: { email: user.email, name: user.name, role: user.role } });
       }
 
-      // Summary (wajib login)
+      // Summary (khusus Admin/Karyawan)
       if (pathname === '/api/summary' && method === 'GET') {
         if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+        if (authUser.role === 'kader') return json({ error: 'Akses ini khusus Admin atau Karyawan.' }, 403);
         const now = new Date();
         const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const rawMonth = searchParams.get('month') || defaultYm;
@@ -758,6 +829,11 @@ export default {
           params.push(like, like, like, like, like);
         }
 
+        if (authUser.role === 'kader') {
+          clauses.push('extra_json LIKE ?');
+          params.push(`%"kader_user":"${authUser.email}"%`);
+        }
+
         const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
         const [countRes, rowsRes] = await Promise.all([
           env.DB.prepare(`SELECT COUNT(*) as cnt FROM visits ${where}`).bind(...params).first<{ cnt: number }>(),
@@ -766,10 +842,11 @@ export default {
             .all<VisitRecord>(),
         ]);
 
-        const items = authUser
-          ? rowsRes.results
-          : rowsRes.results.map((r) => ({ ...r, nik: r.nik ? maskNik(r.nik) : '', phone: r.phone ? maskPhone(r.phone) : '' }));
-        return json({ total: Number(countRes?.cnt ?? 0), items, redacted: !authUser });
+        const shouldRedact = authUser.role === 'kader';
+        const items = shouldRedact
+          ? rowsRes.results.map((r) => ({ ...r, nik: r.nik ? maskNik(r.nik) : '', phone: r.phone ? maskPhone(r.phone) : '' }))
+          : rowsRes.results;
+        return json({ total: Number(countRes?.cnt ?? 0), items, redacted: shouldRedact });
       }
 
       // Create visit
@@ -786,7 +863,13 @@ export default {
         const status: VisitStatus = b.status === 'rujukan' ? 'rujukan' : b.status === 'tindak_lanjut' ? 'tindak_lanjut' : 'selesai';
         const gender = b.gender === 'L' ? 'L' : 'P';
         const age = b.age === null || b.age === '' || b.age === undefined ? null : Number(b.age);
-        const extra = b.extra && typeof b.extra === 'object' ? JSON.stringify(b.extra) : '{}';
+        const rawExtra = b.extra && typeof b.extra === 'object' ? { ...(b.extra as Record<string, unknown>) } : {};
+        const isKader = authUser.role === 'kader';
+        if (isKader) {
+          rawExtra.sumber_entri = 'kader';
+          rawExtra.kader_user = authUser.email;
+        }
+        const extra = JSON.stringify(rawExtra);
 
         const res = await env.DB.prepare(
           `INSERT INTO visits (
@@ -814,7 +897,14 @@ export default {
           .run();
 
         const id = Number(res.meta?.last_row_id ?? 0);
-        await logAudit(env.DB, authUser, 'CREATE_VISIT', 'visits', id, `Input ${programCode.toUpperCase()} - ${patientName}`);
+        await logAudit(
+          env.DB,
+          authUser,
+          isKader ? 'CREATE_VISIT_KADER' : 'CREATE_VISIT',
+          'visits',
+          id,
+          `Input ${isKader ? '[Kader] ' : ''}${programCode.toUpperCase()} - ${patientName}`
+        );
         const created = await env.DB.prepare(`SELECT * FROM visits WHERE id = ?`).bind(id).first<VisitRecord>();
         return json({ item: created }, 201);
       }
@@ -883,9 +973,10 @@ export default {
         return json({ ok: true });
       }
 
-      // Targets (wajib login)
+      // Targets (khusus Admin/Karyawan)
       if (pathname === '/api/targets' && method === 'GET') {
         if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+        if (authUser.role === 'kader') return json({ error: 'Akses ini khusus Admin atau Karyawan.' }, 403);
         const now = new Date();
         const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const ym = /^\d{4}-\d{2}$/.test(searchParams.get('month') || '') ? searchParams.get('month')! : defaultYm;
@@ -928,9 +1019,10 @@ export default {
         return json({ ok: true });
       }
 
-      // Staff (wajib login)
+      // Staff (khusus Admin/Karyawan)
       if (pathname === '/api/staff' && method === 'GET') {
         if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+        if (authUser.role === 'kader') return json({ error: 'Akses ini khusus Admin atau Karyawan.' }, 403);
         const res = await env.DB.prepare(`SELECT * FROM staff_directory ORDER BY active DESC, name ASC`).all<Record<string, unknown>>();
         const isAdmin = authUser?.role === 'admin';
         const items = isAdmin

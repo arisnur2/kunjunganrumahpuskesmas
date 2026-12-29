@@ -1,10 +1,12 @@
 import crypto from 'crypto';
 
+export type UserRole = 'admin' | 'petugas' | 'kader';
+
 export interface SessionPayload {
   userId: number;
   email: string;
   name: string;
-  role: 'admin' | 'petugas';
+  role: UserRole;
   exp: number;
 }
 
@@ -63,6 +65,23 @@ export function verifyEnvPjPassword(password: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+export function getEnvKaderUsername(): string {
+  return (process.env.KADER_USER?.trim() || 'kaderpkm').toLowerCase();
+}
+
+export function isEnvKaderConfigured(): boolean {
+  return Boolean(process.env.KADER_PASSWORD?.trim());
+}
+
+export function verifyEnvKaderPassword(password: string): boolean {
+  const envPass = process.env.KADER_PASSWORD?.trim();
+  if (!envPass || !password) return false;
+  const a = Buffer.from(password, 'utf8');
+  const b = Buffer.from(envPass, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export function createSessionToken(payload: Omit<SessionPayload, 'exp'>): string {
   const fullPayload: SessionPayload = {
     ...payload,
@@ -98,7 +117,7 @@ export function verifySessionToken(token: string | undefined | null): SessionPay
     if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
       return null;
     }
-    if (!parsed.email || (parsed.role !== 'admin' && parsed.role !== 'petugas')) {
+    if (!parsed.email || (parsed.role !== 'admin' && parsed.role !== 'petugas' && parsed.role !== 'kader')) {
       return null;
     }
     return parsed;

@@ -9,15 +9,19 @@ import {
   createSessionToken,
   extractBearerToken,
   getEnvAdminEmail,
+  getEnvKaderUsername,
   getEnvPjUsername,
   hashPassword,
   isEnvAdminConfigured,
+  isEnvKaderConfigured,
   isEnvPjConfigured,
   verifyEnvAdminPassword,
+  verifyEnvKaderPassword,
   verifyEnvPjPassword,
   verifyPassword,
   verifySessionToken,
   type SessionPayload,
+  type UserRole,
 } from './server/auth.ts';
 import {
   PROGRAMS,
@@ -129,7 +133,22 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
   const token = extractBearerToken(req.headers.authorization);
   const payload = verifySessionToken(token);
   if (!payload) {
-    res.status(401).json({ error: 'Silakan masuk terlebih dahulu sebagai Admin atau Petugas.' });
+    res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+    return;
+  }
+  req.authUser = payload;
+  next();
+}
+
+function requireStaffOrAdmin(req: Request, res: Response, next: NextFunction): void {
+  const token = extractBearerToken(req.headers.authorization);
+  const payload = verifySessionToken(token);
+  if (!payload) {
+    res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+    return;
+  }
+  if (payload.role !== 'admin' && payload.role !== 'petugas') {
+    res.status(403).json({ error: 'Akses ini khusus untuk Admin atau Karyawan/Pemegang Program.' });
     return;
   }
   req.authUser = payload;
@@ -278,32 +297,39 @@ async function startServer() {
     }
   });
 
-  // Login Admin / Petugas
+  // Login Admin / Pemegang Program / Kader
   app.post('/api/auth/login', async (req, res) => {
     try {
       const parsed = z
         .object({
           email: z.string().min(3).max(150),
           password: z.string().min(1).max(128),
-          expectedRole: z.enum(['admin', 'petugas']).optional(),
+          expectedRole: z.enum(['admin', 'petugas', 'kader']).optional(),
         })
         .safeParse(req.body);
 
       if (!parsed.success) {
-        res.status(400).json({ error: 'Email dan password wajib diisi.' });
+        res.status(400).json({ error: 'User ID / Email dan password wajib diisi.' });
         return;
       }
 
       const email = parsed.data.email.toLowerCase().trim();
       const { password, expectedRole } = parsed.data;
-      const envEmail = getEnvAdminEmail().toLowerCase();
-      const envPj = getEnvPjUsername();
+      const envEmail = getEnvAdminEmail().toLowerCase().trim();
+      const envPj = getEnvPjUsername().toLowerCase().trim();
+      const envKader = getEnvKaderUsername().toLowerCase().trim();
 
-      const rejectWrongPortal = (actualRole: 'admin' | 'petugas'): boolean => {
+      const rejectWrongPortal = (actualRole: UserRole): boolean => {
         if (!expectedRole || expectedRole === actualRole) return false;
-        if (actualRole === 'petugas' && expectedRole === 'admin') {
+        if (actualRole === 'petugas') {
           res.status(403).json({
             error: 'Akun ini adalah akun Karyawan/Pemegang Program. Silakan masuk melalui menu Login Karyawan.',
+          });
+          return true;
+        }
+        if (actualRole === 'kader') {
+          res.status(403).json({
+            error: 'Akun ini adalah akun Kader Kunjungan Rumah. Silakan masuk melalui menu Login Kader.',
           });
           return true;
         }
@@ -313,7 +339,7 @@ async function startServer() {
         return true;
       };
 
-      // Prioritas utama: ADMIN_PASSWORD / PJPROGRAM_PASSWORD di environment server
+      // Prioritas utama: ADMIN_PASSWORD / PJPROGRAM_PASSWORD / KADER_PASSWORD di environment server
       if (isEnvAdminConfigured() && email === envEmail && verifyEnvAdminPassword(password)) {
         if (rejectWrongPortal('admin')) return;
         const sessionPayload = {
@@ -360,21 +386,45 @@ async function startServer() {
         return;
       }
 
+      if (isEnvKaderConfigured() && email === envKader && verifyEnvKaderPassword(password)) {
+        if (rejectWrongPortal('kader')) return;
+        const sessionPayload = {
+          userId: 0,
+          email: envKader,
+          name: 'Kader Puskesmas Kebonagung',
+          role: 'kader' as const,
+        };
+        const token = createSessionToken(sessionPayload);
+        await logAudit(
+          { ...sessionPayload, exp: Date.now() },
+          'LOGIN',
+          'auth',
+          0,
+          'Kader masuk menggunakan kredensial server'
+        );
+        res.json({
+          token,
+          user: { email: sessionPayload.email, name: sessionPayload.name, role: sessionPayload.role },
+        });
+        return;
+      }
+
       const userRes = await db.query<{
         id: number;
         email: string;
         name: string;
-        role: 'admin' | 'petugas';
+        role: UserRole;
         password_hash: string;
         password_salt: string;
         active: number;
-      }>(`SELECT id, email, name, role, password_hash, password_salt, active FROM users WHERE email = ?`, [
-        email,
-      ]);
+      }>(
+        `SELECT id, email, name, role, password_hash, password_salt, active FROM users WHERE LOWER(TRIM(email)) = ?`,
+        [email]
+      );
 
       const user = userRes.results[0];
       if (!user || !user.active || !verifyPassword(password, user.password_hash, user.password_salt)) {
-        res.status(401).json({ error: 'Email/username atau password tidak sesuai.' });
+        res.status(401).json({ error: 'User ID/email atau password tidak sesuai.' });
         return;
       }
 
@@ -405,8 +455,8 @@ async function startServer() {
     }
   });
 
-  // Ringkasan & Statistik Bulanan + Grafik Tren Harian + Matriks Program x Desa (wajib login)
-  app.get('/api/summary', requireAuth, async (req, res) => {
+  // Ringkasan & Statistik Bulanan + Grafik Tren Harian + Matriks Program x Desa (khusus Admin & Karyawan)
+  app.get('/api/summary', requireStaffOrAdmin, async (req, res) => {
     try {
       const now = new Date();
       const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -663,6 +713,11 @@ async function startServer() {
         params.push(like, like, like, like, like);
       }
 
+      if (req.authUser?.role === 'kader') {
+        clauses.push('extra_json LIKE ?');
+        params.push(`%"kader_user":"${req.authUser.email}"%`);
+      }
+
       const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
       const [countRes, rowsRes] = await Promise.all([
         db.query<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM visits ${where}`, params),
@@ -672,15 +727,15 @@ async function startServer() {
         ),
       ]);
 
-      const isAuthenticated = Boolean(req.authUser);
-      const items = isAuthenticated
-        ? rowsRes.results
-        : rowsRes.results.map(redactVisitForPublic);
+      const shouldRedact = req.authUser?.role === 'kader';
+      const items = shouldRedact
+        ? rowsRes.results.map(redactVisitForPublic)
+        : rowsRes.results;
 
       res.json({
         total: Number(countRes.results[0]?.cnt ?? 0),
         items,
-        redacted: !isAuthenticated,
+        redacted: shouldRedact,
       });
     } catch (err) {
       console.error(err);
@@ -688,7 +743,7 @@ async function startServer() {
     }
   });
 
-  // Tambah kunjungan baru (perlu login Admin/Petugas)
+  // Tambah kunjungan baru (perlu login Admin/Karyawan/Kader)
   app.post('/api/visits', requireAuth, async (req, res) => {
     try {
       const parsed = visitSchema.safeParse(req.body);
@@ -698,6 +753,12 @@ async function startServer() {
       }
 
       const v = parsed.data;
+      const isKader = req.authUser?.role === 'kader';
+      const extraPayload: Record<string, string> = { ...(v.extra ?? {}) };
+      if (isKader && req.authUser) {
+        extraPayload.sumber_entri = 'kader';
+        extraPayload.kader_user = req.authUser.email;
+      }
       const result = await db.execute(
         `INSERT INTO visits (
           visit_date, program_code, village, dusun_rt_rw, patient_name, nik, gender, age, phone,
@@ -718,17 +779,17 @@ async function startServer() {
           v.findings,
           v.action_taken,
           v.status,
-          JSON.stringify(v.extra ?? {}),
+          JSON.stringify(extraPayload),
         ]
       );
 
       const id = Number(result.meta?.last_row_id ?? 0);
       await logAudit(
         req.authUser!,
-        'CREATE_VISIT',
+        isKader ? 'CREATE_VISIT_KADER' : 'CREATE_VISIT',
         'visits',
         id,
-        `Input ${v.program_code.toUpperCase()} - ${v.patient_name} (${v.village})`
+        `Input ${isKader ? '[Kader] ' : ''}${v.program_code.toUpperCase()} - ${v.patient_name} (${v.village})`
       );
 
       const created = await db.query<VisitRecord>(`SELECT * FROM visits WHERE id = ?`, [id]);
@@ -875,8 +936,8 @@ async function startServer() {
     }
   });
 
-  // Target bulanan (wajib login)
-  app.get('/api/targets', requireAuth, async (req, res) => {
+  // Target bulanan (khusus Admin/Karyawan)
+  app.get('/api/targets', requireStaffOrAdmin, async (req, res) => {
     try {
       const now = new Date();
       const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -936,8 +997,8 @@ async function startServer() {
     }
   });
 
-  // Direktori petugas / kader (wajib login)
-  app.get('/api/staff', requireAuth, async (req, res) => {
+  // Direktori petugas / kader (khusus Admin/Karyawan)
+  app.get('/api/staff', requireStaffOrAdmin, async (req, res) => {
     try {
       const rows = await db.query<{
         id: number;

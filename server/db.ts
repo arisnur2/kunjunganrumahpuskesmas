@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import initSqlJs, { type Database as SqlJsDatabase } from 'sql.js';
 import { PROGRAMS, VILLAGES, type ProgramCode, type VisitStatus } from '../src/shared/constants.ts';
-import { getEnvAdminEmail, getEnvPjUsername, hashPassword } from './auth.ts';
+import { getEnvAdminEmail, getEnvKaderUsername, getEnvPjUsername, hashPassword } from './auth.ts';
 
 export type StorageMode = 'cloudflare-d1' | 'local-sqlite';
 
@@ -299,6 +299,54 @@ class DatabaseClient {
          VALUES (?, ?, 'petugas', 'Pemegang Program', ?, ?)`,
         [pjUser, 'Pemegang Program', hash, salt]
       );
+    }
+
+    const kaderUser = getEnvKaderUsername();
+    const kaderExists = await this.queryInternal<{ id: number }>(
+      'SELECT id FROM users WHERE email = ?',
+      [kaderUser]
+    );
+    if (!kaderExists.results[0]) {
+      const initialKaderPass = process.env.KADER_PASSWORD?.trim() || 'kader1234';
+      const { hash, salt } = hashPassword(initialKaderPass);
+      try {
+        await this.executeInternal(
+          `INSERT INTO users (email, name, role, jabatan, password_hash, password_salt)
+           VALUES (?, ?, 'kader', 'Kader Kunjungan Rumah', ?, ?)`,
+          [kaderUser, 'Kader Puskesmas Kebonagung', hash, salt]
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/CHECK constraint/i.test(msg)) {
+          await this.executeInternal(
+            `CREATE TABLE users_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              email TEXT NOT NULL UNIQUE,
+              name TEXT NOT NULL,
+              role TEXT NOT NULL CHECK (role IN ('admin', 'petugas', 'kader')) DEFAULT 'petugas',
+              nip TEXT DEFAULT '',
+              jabatan TEXT DEFAULT '',
+              password_hash TEXT NOT NULL,
+              password_salt TEXT NOT NULL,
+              active INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )`
+          );
+          await this.executeInternal(
+            `INSERT INTO users_new (id, email, name, role, nip, jabatan, password_hash, password_salt, active, created_at)
+             SELECT id, email, name, role, nip, jabatan, password_hash, password_salt, active, created_at FROM users`
+          );
+          await this.executeInternal(`DROP TABLE users`);
+          await this.executeInternal(`ALTER TABLE users_new RENAME TO users`);
+          await this.executeInternal(
+            `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
+             VALUES (?, ?, 'kader', 'Kader Kunjungan Rumah', ?, ?)`,
+            [kaderUser, 'Kader Puskesmas Kebonagung', hash, salt]
+          );
+        } else {
+          throw err;
+        }
+      }
     }
 
     const countRes = await this.queryInternal<{ cnt: number }>('SELECT COUNT(*) as cnt FROM visits');

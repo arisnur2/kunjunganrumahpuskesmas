@@ -5,6 +5,7 @@ import {
   Brain,
   ClipboardCheck,
   Droplets,
+  HeartHandshake,
   HeartPulse,
   Home,
   Lock,
@@ -146,6 +147,14 @@ export function LandingView({
                     </button>
                     <button
                       type="button"
+                      onClick={() => onOpenLogin('kader')}
+                      className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium text-[#0F766E] bg-[#E6F4F1] hover:bg-[#D3ECE7] border border-[#99D5C9] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <HeartHandshake className="w-4 h-4" />
+                      Login Kader
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onOpenLogin('admin')}
                       className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium text-[#13201E] bg-white hover:bg-[#EFF3F1] border border-[#CBD5D0] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
@@ -181,7 +190,7 @@ export function LandingView({
                     10 Program · 19 Desa Binaan
                   </p>
                   <p className="mt-1 text-xs text-white/80">
-                    Masuk sebagai Karyawan atau Admin untuk membuka dashboard dan laporan.
+                    Masuk sebagai Karyawan, Kader, atau Admin untuk mengakses sistem.
                   </p>
                 </div>
               </div>
@@ -213,10 +222,10 @@ export function LandingView({
             <div className="bg-white border border-[#DDE4E0] rounded-2xl p-5">
               <p className="text-xs font-medium text-[#657570]">Portal Akses</p>
               <p className="mt-2 font-display text-3xl font-bold text-[#13201E] tabular-nums tracking-tight">
-                2
+                3
               </p>
               <p className="mt-2 text-xs text-[#657570]">
-                Akses terpisah untuk Karyawan Lapangan dan Administrator
+                Akses terpisah untuk Karyawan, Kader Kunjungan Rumah, dan Administrator
               </p>
             </div>
 
@@ -369,8 +378,8 @@ export function LandingView({
                 Login Sesuai Peran
               </h3>
               <p className="mt-2 text-sm text-[#657570] leading-relaxed">
-                Pemegang program dan petugas lapangan masuk melalui menu Login Karyawan, sedangkan
-                pengelola masuk melalui Login Admin.
+                Pemegang program masuk melalui Login Karyawan, kader langsung ke form entri lewat
+                Login Kader, dan pengelola melalui Login Admin.
               </p>
             </div>
 
@@ -426,6 +435,14 @@ export function LandingView({
               </button>
               <button
                 type="button"
+                onClick={() => onOpenLogin('kader')}
+                className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium text-white bg-white/12 hover:bg-white/20 border border-[#5EEAD4]/40 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <HeartHandshake className="w-4 h-4 text-[#5EEAD4]" />
+                Login Kader
+              </button>
+              <button
+                type="button"
                 onClick={() => onOpenLogin('admin')}
                 className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium text-white bg-white/10 hover:bg-white/15 border border-white/20 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -457,6 +474,13 @@ export function LandingView({
               className="hover:text-[#0F766E] transition-colors cursor-pointer"
             >
               Login Karyawan
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLogin('kader')}
+              className="hover:text-[#0F766E] transition-colors cursor-pointer"
+            >
+              Login Kader
             </button>
             <button
               type="button"

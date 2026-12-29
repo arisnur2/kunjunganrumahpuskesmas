@@ -7,10 +7,12 @@ import type {
   VisitStatus,
 } from '../shared/constants';
 
+export type UserRole = 'admin' | 'petugas' | 'kader';
+
 export interface AuthUser {
   email: string;
   name: string;
-  role: 'admin' | 'petugas';
+  role: UserRole;
 }
 
 export interface AuthStatusResponse {
@@ -95,7 +97,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  login: (payload: { email: string; password: string; expectedRole?: 'admin' | 'petugas' }) =>
+  login: (payload: { email: string; password: string; expectedRole?: UserRole }) =>
     apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),

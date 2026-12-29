@@ -29,6 +29,7 @@ import { exportMonthlyWorkbook } from './lib/excelExport';
 import { PuskesmasMark } from './components/PuskesmasMark';
 import { AuthModal, type LoginPortalMode } from './components/AuthModal';
 import { LandingView } from './components/LandingView';
+import { KaderVisitView } from './components/KaderVisitView';
 import { OverviewView } from './components/OverviewView';
 import { VisitFormView } from './components/VisitFormView';
 import { VisitTableView } from './components/VisitTableView';
@@ -169,17 +170,17 @@ export default function App() {
   }, [loadAuthStatus, loadPublicSettings]);
 
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.role === 'kader') return;
     loadReferenceData();
   }, [currentUser, loadReferenceData]);
 
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.role === 'kader') return;
     loadSummary();
   }, [currentUser, loadSummary]);
 
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.role === 'kader') return;
     loadVisits();
   }, [currentUser, loadVisits]);
 
@@ -236,7 +237,9 @@ export default function App() {
     setCurrentUser(user);
     setNeedsSetup(false);
     setActiveTab('overview');
-    await refreshAll();
+    if (user.role !== 'kader') {
+      await refreshAll();
+    }
     showToast(`Selamat datang, ${user.name}.`);
   };
 
@@ -317,6 +320,37 @@ export default function App() {
           initialMode={authModalMode}
           onClose={() => setAuthModalOpen(false)}
           onSuccess={handleAuthSuccess}
+        />
+
+        {toast && (
+          <div
+            className={`no-print fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-3 rounded-lg border text-xs font-medium ${
+              toast.type === 'ok'
+                ? 'bg-[#13201E] text-white border-[#13201E]'
+                : 'bg-[#FDEEEF] text-[#BE123C] border-[#F5C2C7]'
+            }`}
+            role="status"
+          >
+            {toast.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-[#5EEAD4] shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (currentUser.role === 'kader') {
+    return (
+      <>
+        <KaderVisitView
+          currentUser={currentUser}
+          puskesmasName={settings.puskesmas_name || 'UPT Puskesmas Kebonagung'}
+          onLogout={handleLogout}
+          onNotify={showToast}
         />
 
         {toast && (
