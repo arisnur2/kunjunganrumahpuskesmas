@@ -4,6 +4,7 @@ import {
   Baby,
   Brain,
   Bug,
+  ClipboardList,
   Droplets,
   HeartHandshake,
   Plus,
@@ -16,15 +17,17 @@ import {
   PROGRAMS,
   type MonthlySummaryResponse,
   type ProgramCode,
+  type ProgramDef,
 } from '../shared/constants';
 
 interface ProgramsViewProps {
   summary: MonthlySummaryResponse | null;
+  programs?: ProgramDef[];
   onStartInput: (code: ProgramCode) => void;
   onViewData: (code: ProgramCode) => void;
 }
 
-const PROGRAM_ICON: Record<ProgramCode, typeof Baby> = {
+const PROGRAM_ICON: Record<string, typeof Baby> = {
   kia: Baby,
   imunisasi: Syringe,
   ilp: Users,
@@ -37,13 +40,14 @@ const PROGRAM_ICON: Record<ProgramCode, typeof Baby> = {
   surveylens: Radar,
 };
 
-export function ProgramsView({ summary, onStartInput, onViewData }: ProgramsViewProps) {
+export function ProgramsView({ summary, programs = PROGRAMS, onStartInput, onViewData }: ProgramsViewProps) {
+  const visiblePrograms = programs.filter((p) => p.active !== false);
   return (
     <div className="space-y-5">
       <div className="bg-white border border-[#DDE4E0] rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#13201E]">
-            Katalog 10 Program Kunjungan Rumah
+            Katalog {visiblePrograms.length} Program Kunjungan Rumah
           </h2>
           <p className="text-xs text-[#657570] mt-0.5">
             Pilih program untuk melihat riwayat kunjungan atau langsung mencatat laporan lapangan baru.
@@ -55,8 +59,8 @@ export function ProgramsView({ summary, onStartInput, onViewData }: ProgramsView
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {PROGRAMS.map((prog, index) => {
-          const Icon = PROGRAM_ICON[prog.code];
+        {visiblePrograms.map((prog, index) => {
+          const Icon = PROGRAM_ICON[prog.code] ?? ClipboardList;
           const stats = summary?.programSummary.find((p) => p.code === prog.code);
           const count = stats?.count ?? 0;
           const target = stats?.target ?? prog.defaultTarget;

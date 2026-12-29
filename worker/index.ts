@@ -8,14 +8,62 @@
 
 import crypto from 'node:crypto';
 import {
+  MAX_ATTACHMENTS_PER_KIND,
   PROGRAMS,
   PROGRAM_CODES,
   VILLAGES,
+  combineDusunRtRw,
+  isSafeExternalUrl,
   maskNik,
+  mergePrograms,
+  safeParseJsonArray,
+  slugifyKey,
+  splitLegacyDusunRtRw,
+  type CustomCriteriaGroup,
+  type CustomMenuItem,
   type ProgramCode,
+  type ProgramDef,
   type VisitRecord,
   type VisitStatus,
 } from '../src/shared/constants.ts';
+import {
+  decodeBase64ToBytes,
+  isInlineSafeMime,
+  validateAttachmentUpload,
+} from '../src/shared/attachmentValidation.ts';
+
+const CONFIG_KEY_PROGRAMS = '_custom_programs';
+const CONFIG_KEY_MENUS = '_custom_menus';
+const CONFIG_KEY_CRITERIA = '_custom_criteria';
+
+async function readWorkerConfigJson(db: D1Database, key: string): Promise<string> {
+  const row = await db.prepare(`SELECT value FROM app_settings WHERE key = ?`).bind(key).first<{ value: string }>();
+  return row?.value ?? '';
+}
+
+async function writeWorkerConfigJson(db: D1Database, key: string, value: unknown): Promise<void> {
+  await db.prepare(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(key, JSON.stringify(value)).run();
+}
+
+async function getWorkerRawPrograms(db: D1Database): Promise<ProgramDef[]> {
+  return safeParseJsonArray<ProgramDef>(await readWorkerConfigJson(db, CONFIG_KEY_PROGRAMS));
+}
+
+async function getWorkerEffectivePrograms(db: D1Database): Promise<ProgramDef[]> {
+  return mergePrograms(await getWorkerRawPrograms(db));
+}
+
+async function getWorkerCustomMenus(db: D1Database): Promise<CustomMenuItem[]> {
+  const list = safeParseJsonArray<CustomMenuItem>(await readWorkerConfigJson(db, CONFIG_KEY_MENUS));
+  return list.slice().sort((a, b) => (a.sort_order ?? 50) - (b.sort_order ?? 50));
+}
+
+async function getWorkerCustomCriteria(db: D1Database): Promise<CustomCriteriaGroup[]> {
+  return safeParseJsonArray<CustomCriteriaGroup>(await readWorkerConfigJson(db, CONFIG_KEY_CRITERIA));
+}
 
 interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -108,6 +156,8 @@ const SCHEMA_STATEMENTS: string[] = [
     visit_date TEXT NOT NULL,
     program_code TEXT NOT NULL,
     village TEXT NOT NULL,
+    dusun TEXT DEFAULT '',
+    rt_rw TEXT DEFAULT '',
     dusun_rt_rw TEXT DEFAULT '',
     patient_name TEXT NOT NULL,
     nik TEXT DEFAULT '',
@@ -141,6 +191,18 @@ const SCHEMA_STATEMENTS: string[] = [
     summary TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
+  `CREATE TABLE IF NOT EXISTS visit_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    visit_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('foto', 'dokumen')) DEFAULT 'foto',
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    data_base64 TEXT NOT NULL,
+    uploaded_by TEXT DEFAULT '',
+    uploaded_role TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date)`,
   `CREATE INDEX IF NOT EXISTS idx_visits_program ON visits(program_code)`,
   `CREATE INDEX IF NOT EXISTS idx_visits_village ON visits(village)`,
@@ -148,6 +210,7 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_visits_prog_date ON visits(program_code, visit_date)`,
   `CREATE INDEX IF NOT EXISTS idx_targets_month ON program_targets(year_month)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_attachments_visit ON visit_attachments(visit_id)`,
 ];
 
 let schemaInitPromise: Promise<void> | null = null;
@@ -245,6 +308,22 @@ async function ensureSchemaAndSeed(env: WorkerEnv): Promise<void> {
         )
         .bind(kaderUser, kaderHash.hash, kaderHash.salt)
         .run();
+
+      // Migrasi otomatis kolom dusun & rt_rw pada tabel visits lama di Cloudflare D1
+      try {
+        const colInfo = await db.prepare(`PRAGMA table_info(visits)`).all<{ name: string }>();
+        const colNames = new Set((colInfo.results || []).map((c) => String(c.name)));
+        if (colNames.size > 0) {
+          if (!colNames.has('dusun')) {
+            await db.prepare(`ALTER TABLE visits ADD COLUMN dusun TEXT DEFAULT ''`).run();
+          }
+          if (!colNames.has('rt_rw')) {
+            await db.prepare(`ALTER TABLE visits ADD COLUMN rt_rw TEXT DEFAULT ''`).run();
+          }
+        }
+      } catch (migErr) {
+        console.error('Visits migration warning:', migErr instanceof Error ? migErr.message : String(migErr));
+      }
 
       // Seed direktori petugas & target default secara aman (tidak menghalangi login jika terjadi error)
       try {
@@ -655,10 +734,12 @@ export default {
         const defaultYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const rawMonth = searchParams.get('month') || defaultYm;
         const yearMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultYm;
+        const effectivePrograms = await getWorkerEffectivePrograms(env.DB);
+        const activeCodes = effectivePrograms.map((p) => p.code);
         const programFilter = searchParams.get('program') || 'semua';
         const validProgram =
-          programFilter !== 'semua' && PROGRAM_CODES.includes(programFilter as ProgramCode)
-            ? (programFilter as ProgramCode)
+          programFilter !== 'semua' && activeCodes.includes(programFilter)
+            ? programFilter
             : null;
 
         const prevYm = getPrevMonth(yearMonth);
@@ -686,17 +767,17 @@ export default {
 
         const rows = rowsRes.results ?? [];
         const previousMonthTotal = Number(prevRes?.cnt ?? 0);
-        const targetMap = {} as Record<ProgramCode, number>;
-        for (const p of PROGRAMS) targetMap[p.code] = p.defaultTarget;
+        const targetMap: Record<ProgramCode, number> = {};
+        for (const p of effectivePrograms) targetMap[p.code] = p.defaultTarget;
         for (const t of targetsRes.results ?? []) {
-          if (PROGRAM_CODES.includes(t.program_code)) targetMap[t.program_code] = Number(t.target_count);
+          if (activeCodes.includes(t.program_code)) targetMap[t.program_code] = Number(t.target_count);
         }
 
         const statusCounts = { selesai: 0, tindak_lanjut: 0, rujukan: 0 };
         let verifiedCount = 0;
         const villageSet = new Set<string>();
         const programBuckets = new Map<ProgramCode, { count: number; selesai: number; tindak_lanjut: number; rujukan: number; verified: number }>();
-        for (const p of PROGRAMS) programBuckets.set(p.code, { count: 0, selesai: 0, tindak_lanjut: 0, rujukan: 0, verified: 0 });
+        for (const p of effectivePrograms) programBuckets.set(p.code, { count: 0, selesai: 0, tindak_lanjut: 0, rujukan: 0, verified: 0 });
 
         const dailyBuckets = new Map<number, Record<string, string | number>>();
         for (let d = 1; d <= daysInMonth; d++) {
@@ -708,7 +789,7 @@ export default {
             tindak_lanjut: 0,
             rujukan: 0,
           };
-          for (const c of PROGRAM_CODES) obj[c] = 0;
+          for (const c of activeCodes) obj[c] = 0;
           dailyBuckets.set(d, obj);
         }
 
@@ -717,8 +798,8 @@ export default {
           { village: string; total: number; selesai: number; tindak_lanjut: number; rujukan: number; byProgram: Record<ProgramCode, number> }
         >();
         for (const v of VILLAGES) {
-          const byProgram = {} as Record<ProgramCode, number>;
-          for (const c of PROGRAM_CODES) byProgram[c] = 0;
+          const byProgram: Record<ProgramCode, number> = {};
+          for (const c of activeCodes) byProgram[c] = 0;
           villageBuckets.set(v, { village: v, total: 0, selesai: 0, tindak_lanjut: 0, rujukan: 0, byProgram });
         }
 
@@ -744,19 +825,19 @@ export default {
           }
 
           if (!villageBuckets.has(row.village)) {
-            const byProgram = {} as Record<ProgramCode, number>;
-            for (const c of PROGRAM_CODES) byProgram[c] = 0;
+            const byProgram: Record<ProgramCode, number> = {};
+            for (const c of activeCodes) byProgram[c] = 0;
             villageBuckets.set(row.village, { village: row.village, total: 0, selesai: 0, tindak_lanjut: 0, rujukan: 0, byProgram });
           }
           const vb = villageBuckets.get(row.village)!;
           vb.total++;
           vb[st]++;
-          if (PROGRAM_CODES.includes(row.program_code)) {
+          if (activeCodes.includes(row.program_code)) {
             vb.byProgram[row.program_code] = (vb.byProgram[row.program_code] || 0) + 1;
           }
         }
 
-        const programSummary = PROGRAMS.map((p) => {
+        const programSummary = effectivePrograms.map((p) => {
           const b = programBuckets.get(p.code)!;
           const target = targetMap[p.code] ?? p.defaultTarget;
           return {
@@ -811,7 +892,7 @@ export default {
           clauses.push('visit_date LIKE ?');
           params.push(`${month}-%`);
         }
-        if (program && program !== 'semua' && PROGRAM_CODES.includes(program as ProgramCode)) {
+        if (program && program !== 'semua' && /^[a-z0-9_]{2,40}$/.test(program)) {
           clauses.push('program_code = ?');
           params.push(program);
         }
@@ -843,9 +924,14 @@ export default {
         ]);
 
         const shouldRedact = authUser.role === 'kader';
+        const normalized = rowsRes.results.map((r) => {
+          if (r.dusun || r.rt_rw) return r;
+          const split = splitLegacyDusunRtRw(r.dusun_rt_rw);
+          return { ...r, dusun: split.dusun, rt_rw: split.rt_rw };
+        });
         const items = shouldRedact
-          ? rowsRes.results.map((r) => ({ ...r, nik: r.nik ? maskNik(r.nik) : '', phone: r.phone ? maskPhone(r.phone) : '' }))
-          : rowsRes.results;
+          ? normalized.map((r) => ({ ...r, nik: r.nik ? maskNik(r.nik) : '', phone: r.phone ? maskPhone(r.phone) : '' }))
+          : normalized;
         return json({ total: Number(countRes?.cnt ?? 0), items, redacted: shouldRedact });
       }
 
@@ -857,7 +943,8 @@ export default {
         const programCode = String(b.program_code || '') as ProgramCode;
         const patientName = String(b.patient_name || '').trim();
         const officerName = String(b.officer_name || '').trim();
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(visitDate) || !PROGRAM_CODES.includes(programCode) || patientName.length < 2 || officerName.length < 2) {
+        const effectivePrograms = await getWorkerEffectivePrograms(env.DB);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(visitDate) || !effectivePrograms.some((p) => p.code === programCode) || patientName.length < 2 || officerName.length < 2) {
           return json({ error: 'Data kunjungan tidak lengkap atau tidak valid.' }, 400);
         }
         const status: VisitStatus = b.status === 'rujukan' ? 'rujukan' : b.status === 'tindak_lanjut' ? 'tindak_lanjut' : 'selesai';
@@ -871,17 +958,27 @@ export default {
         }
         const extra = JSON.stringify(rawExtra);
 
+        const rawDusun = String(b.dusun || '').trim();
+        const rawRtRw = String(b.rt_rw || '').trim();
+        const legacyCombined = String(b.dusun_rt_rw || '').trim();
+        const legacySplit = !rawDusun && !rawRtRw && legacyCombined ? splitLegacyDusunRtRw(legacyCombined) : null;
+        const dusunVal = rawDusun || legacySplit?.dusun || '';
+        const rtRwVal = rawRtRw || legacySplit?.rt_rw || '';
+        const combinedVal = combineDusunRtRw(dusunVal, rtRwVal) || legacyCombined;
+
         const res = await env.DB.prepare(
           `INSERT INTO visits (
-            visit_date, program_code, village, dusun_rt_rw, patient_name, nik, gender, age, phone,
+            visit_date, program_code, village, dusun, rt_rw, dusun_rt_rw, patient_name, nik, gender, age, phone,
             officer_name, category, findings, action_taken, status, verified, extra_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
         )
           .bind(
             visitDate,
             programCode,
             String(b.village || ''),
-            String(b.dusun_rt_rw || ''),
+            dusunVal,
+            rtRwVal,
+            combinedVal,
             patientName,
             String(b.nik || ''),
             gender,
@@ -934,8 +1031,16 @@ export default {
         const gender = b.gender === 'L' ? 'L' : 'P';
         const age = b.age === null || b.age === '' || b.age === undefined ? null : Number(b.age);
         const extra = b.extra && typeof b.extra === 'object' ? JSON.stringify(b.extra) : '{}';
+        const rawDusun = String(b.dusun || '').trim();
+        const rawRtRw = String(b.rt_rw || '').trim();
+        const legacyCombined = String(b.dusun_rt_rw || '').trim();
+        const legacySplit = !rawDusun && !rawRtRw && legacyCombined ? splitLegacyDusunRtRw(legacyCombined) : null;
+        const dusunVal = rawDusun || legacySplit?.dusun || '';
+        const rtRwVal = rawRtRw || legacySplit?.rt_rw || '';
+        const combinedVal = combineDusunRtRw(dusunVal, rtRwVal) || legacyCombined;
+
         await env.DB.prepare(
-          `UPDATE visits SET visit_date = ?, program_code = ?, village = ?, dusun_rt_rw = ?, patient_name = ?,
+          `UPDATE visits SET visit_date = ?, program_code = ?, village = ?, dusun = ?, rt_rw = ?, dusun_rt_rw = ?, patient_name = ?,
             nik = ?, gender = ?, age = ?, phone = ?, officer_name = ?, category = ?,
             findings = ?, action_taken = ?, status = ?, extra_json = ?, updated_at = datetime('now')
            WHERE id = ?`
@@ -944,7 +1049,9 @@ export default {
             String(b.visit_date || ''),
             String(b.program_code || ''),
             String(b.village || ''),
-            String(b.dusun_rt_rw || ''),
+            dusunVal,
+            rtRwVal,
+            combinedVal,
             String(b.patient_name || ''),
             String(b.nik || ''),
             gender,
@@ -968,8 +1075,195 @@ export default {
         if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
         if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
         const id = Number(visitIdMatch[1]);
+        await env.DB.prepare(`DELETE FROM visit_attachments WHERE visit_id = ?`).bind(id).run();
         await env.DB.prepare(`DELETE FROM visits WHERE id = ?`).bind(id).run();
         await logAudit(env.DB, authUser, 'DELETE_VISIT', 'visits', id, `Hapus laporan #${id}`);
+        return json({ ok: true });
+      }
+
+      const isOwnedByKader = (extraJson: string | null | undefined, email: string): boolean => {
+        try {
+          const parsed = JSON.parse(String(extraJson || '{}')) as Record<string, unknown>;
+          return typeof parsed.kader_user === 'string' && parsed.kader_user.toLowerCase() === email.toLowerCase();
+        } catch {
+          return false;
+        }
+      };
+
+      // Lampiran Foto & Dokumen per kunjungan
+      const visitAttachMatch = pathname.match(/^\/api\/visits\/(\d+)\/attachments$/);
+      if (visitAttachMatch && method === 'GET') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+        const visitId = Number(visitAttachMatch[1]);
+        const visit = await env.DB.prepare(`SELECT id, extra_json FROM visits WHERE id = ?`)
+          .bind(visitId)
+          .first<{ id: number; extra_json: string }>();
+        if (!visit) return json({ error: 'Data kunjungan tidak ditemukan.' }, 404);
+        if (authUser.role === 'kader' && !isOwnedByKader(visit.extra_json, authUser.email)) {
+          return json({ error: 'Anda tidak memiliki akses ke lampiran kunjungan ini.' }, 403);
+        }
+        const rows = await env.DB.prepare(
+          `SELECT id, visit_id, kind, original_name, mime_type, size_bytes, uploaded_by, uploaded_role, created_at
+           FROM visit_attachments WHERE visit_id = ? ORDER BY kind ASC, id ASC`
+        )
+          .bind(visitId)
+          .all();
+        return json({ items: rows.results });
+      }
+
+      if (visitAttachMatch && method === 'POST') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+        const visitId = Number(visitAttachMatch[1]);
+        const visit = await env.DB.prepare(`SELECT id, extra_json FROM visits WHERE id = ?`)
+          .bind(visitId)
+          .first<{ id: number; extra_json: string }>();
+        if (!visit) return json({ error: 'Data kunjungan tidak ditemukan.' }, 404);
+        if (authUser.role === 'kader' && !isOwnedByKader(visit.extra_json, authUser.email)) {
+          return json({ error: 'Anda hanya dapat mengunggah lampiran pada entri sendiri.' }, 403);
+        }
+        const b = await readJsonBody(request);
+        const validated = validateAttachmentUpload(b);
+        if (!validated.ok) return json({ error: validated.error }, 400);
+
+        const countRow = await env.DB.prepare(
+          `SELECT COUNT(*) as cnt FROM visit_attachments WHERE visit_id = ? AND kind = ?`
+        )
+          .bind(visitId, validated.data.kind)
+          .first<{ cnt: number }>();
+        if (Number(countRow?.cnt ?? 0) >= MAX_ATTACHMENTS_PER_KIND) {
+          return json(
+            { error: `Maksimal ${MAX_ATTACHMENTS_PER_KIND} ${validated.data.kind} per entri kunjungan.` },
+            400
+          );
+        }
+
+        const ins = await env.DB.prepare(
+          `INSERT INTO visit_attachments (
+            visit_id, kind, original_name, mime_type, size_bytes, data_base64, uploaded_by, uploaded_role
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            visitId,
+            validated.data.kind,
+            validated.data.original_name,
+            validated.data.mime_type,
+            validated.data.size_bytes,
+            validated.data.data_base64,
+            authUser.email,
+            authUser.role
+          )
+          .run();
+        const newId = Number(ins.meta?.last_row_id ?? 0);
+        await logAudit(
+          env.DB,
+          authUser,
+          'UPLOAD_ATTACHMENT',
+          'visit_attachments',
+          newId,
+          `Upload ${validated.data.kind} "${validated.data.original_name}" pada kunjungan #${visitId}`
+        );
+        const created = await env.DB.prepare(
+          `SELECT id, visit_id, kind, original_name, mime_type, size_bytes, uploaded_by, uploaded_role, created_at
+           FROM visit_attachments WHERE id = ?`
+        )
+          .bind(newId)
+          .first();
+        return json({ item: created }, 201);
+      }
+
+      // Daftar semua lampiran Foto & Dokumen (khusus Admin)
+      if (pathname === '/api/attachments' && method === 'GET') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const kind = searchParams.get('kind') || 'semua';
+        const program = searchParams.get('program') || 'semua';
+        const village = searchParams.get('village') || 'semua';
+        const search = (searchParams.get('search') || '').trim();
+
+        const clauses: string[] = [];
+        const params: unknown[] = [];
+        if (kind === 'foto' || kind === 'dokumen') {
+          clauses.push('a.kind = ?');
+          params.push(kind);
+        }
+        if (program && program !== 'semua' && /^[a-z0-9_]{2,40}$/.test(program)) {
+          clauses.push('v.program_code = ?');
+          params.push(program);
+        }
+        if (village && village !== 'semua') {
+          clauses.push('v.village = ?');
+          params.push(village);
+        }
+        if (search) {
+          const like = `%${search}%`;
+          clauses.push('(a.original_name LIKE ? OR v.patient_name LIKE ? OR v.officer_name LIKE ? OR v.village LIKE ?)');
+          params.push(like, like, like, like);
+        }
+        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+        const rows = await env.DB.prepare(
+          `SELECT
+            a.id, a.visit_id, a.kind, a.original_name, a.mime_type, a.size_bytes,
+            a.uploaded_by, a.uploaded_role, a.created_at,
+            v.visit_date, v.program_code, v.village, v.dusun, v.rt_rw, v.patient_name, v.category, v.officer_name
+           FROM visit_attachments a
+           LEFT JOIN visits v ON v.id = a.visit_id
+           ${where}
+           ORDER BY a.id DESC
+           LIMIT 500`
+        )
+          .bind(...params)
+          .all();
+        return json({ items: rows.results });
+      }
+
+      const attachFileMatch = pathname.match(/^\/api\/attachments\/(\d+)\/file$/);
+      if (attachFileMatch && method === 'GET') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const id = Number(attachFileMatch[1]);
+        const row = await env.DB.prepare(
+          `SELECT id, original_name, mime_type, data_base64 FROM visit_attachments WHERE id = ?`
+        )
+          .bind(id)
+          .first<{ id: number; original_name: string; mime_type: string; data_base64: string }>();
+        if (!row) return json({ error: 'Lampiran tidak ditemukan.' }, 404);
+        const bytes = decodeBase64ToBytes(row.data_base64);
+        if (!bytes) return json({ error: 'Isi file tidak dapat dibaca.' }, 500);
+        const forceDownload = searchParams.get('download') === '1';
+        const dispositionType = !forceDownload && isInlineSafeMime(row.mime_type) ? 'inline' : 'attachment';
+        const asciiName = row.original_name.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '_');
+        const utf8Name = encodeURIComponent(row.original_name);
+        return new Response(bytes as unknown as BodyInit, {
+          status: 200,
+          headers: {
+            'Content-Type': row.mime_type,
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'private, no-store',
+            'Content-Disposition': `${dispositionType}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
+          },
+        });
+      }
+
+      const attachIdMatch = pathname.match(/^\/api\/attachments\/(\d+)$/);
+      if (attachIdMatch && method === 'DELETE') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const id = Number(attachIdMatch[1]);
+        const existing = await env.DB.prepare(
+          `SELECT original_name, kind, visit_id FROM visit_attachments WHERE id = ?`
+        )
+          .bind(id)
+          .first<{ original_name: string; kind: string; visit_id: number }>();
+        if (!existing) return json({ error: 'Lampiran tidak ditemukan.' }, 404);
+        await env.DB.prepare(`DELETE FROM visit_attachments WHERE id = ?`).bind(id).run();
+        await logAudit(
+          env.DB,
+          authUser,
+          'DELETE_ATTACHMENT',
+          'visit_attachments',
+          id,
+          `Hapus ${existing.kind} "${existing.original_name}" (kunjungan #${existing.visit_id})`
+        );
         return json({ ok: true });
       }
 
@@ -985,9 +1279,10 @@ export default {
           .all<{ program_code: string; target_count: number }>();
         const map = new Map<string, number>();
         for (const r of rows.results ?? []) map.set(r.program_code, Number(r.target_count));
+        const effectivePrograms = await getWorkerEffectivePrograms(env.DB);
         return json({
           yearMonth: ym,
-          targets: PROGRAMS.map((p) => ({
+          targets: effectivePrograms.map((p) => ({
             program_code: p.code,
             name: p.name,
             target_count: map.has(p.code) ? map.get(p.code)! : p.defaultTarget,
@@ -1002,10 +1297,11 @@ export default {
         const ym = String(b.yearMonth || '');
         const targets = Array.isArray(b.targets) ? b.targets : [];
         if (!/^\d{4}-\d{2}$/.test(ym)) return json({ error: 'Format bulan tidak valid.' }, 400);
+        const activeCodes = (await getWorkerEffectivePrograms(env.DB)).map((p) => p.code);
         for (const item of targets) {
           const code = String((item as Record<string, unknown>).program_code || '');
           const count = Math.max(0, Number((item as Record<string, unknown>).target_count) || 0);
-          if (PROGRAM_CODES.includes(code as ProgramCode)) {
+          if (activeCodes.includes(code)) {
             await env.DB.prepare(
               `INSERT INTO program_targets (program_code, year_month, target_count, updated_at)
                VALUES (?, ?, ?, datetime('now'))
@@ -1096,6 +1392,242 @@ export default {
           }
         }
         return json({ ok: true });
+      }
+
+      // Dynamic config: programs, custom menus, selectable criteria
+      if (pathname === '/api/config' && method === 'GET') {
+        if (!authUser) return json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+        const [programs, customMenus, customCriteria] = await Promise.all([
+          getWorkerEffectivePrograms(env.DB),
+          getWorkerCustomMenus(env.DB),
+          getWorkerCustomCriteria(env.DB),
+        ]);
+        return json({ programs, customMenus, customCriteria });
+      }
+
+      if (pathname === '/api/programs' && method === 'POST') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const b = await readJsonBody(request);
+        const name = String(b.name || '').trim();
+        const shortName = String(b.shortName || name).trim().slice(0, 28);
+        const code = slugifyKey(String(b.code || shortName || name));
+        const categories = Array.isArray(b.categories) ? b.categories.map((c) => String(c).trim()).filter(Boolean) : [];
+        if (name.length < 2 || code.length < 2 || categories.length === 0) {
+          return json({ error: 'Nama program, kode, dan minimal 1 kategori wajib diisi.' }, 400);
+        }
+        const list = await getWorkerRawPrograms(env.DB);
+        if (PROGRAM_CODES.includes(code) || list.some((x) => x.code === code)) {
+          return json({ error: `Kode program "${code}" sudah digunakan.` }, 409);
+        }
+        const item: ProgramDef = {
+          code,
+          name,
+          shortName,
+          cluster: String(b.cluster || 'Program Tambahan').trim(),
+          description: String(b.description || '').trim(),
+          chartColor: /^#[0-9a-fA-F]{6}$/.test(String(b.chartColor || '')) ? String(b.chartColor) : '#0F766E',
+          defaultTarget: Math.max(0, Math.round(Number(b.defaultTarget) || 20)),
+          categories,
+          extraFields: Array.isArray(b.extraFields) ? (b.extraFields as ProgramDef['extraFields']) : [],
+          isCustom: true,
+          active: b.active !== false,
+        };
+        list.push(item);
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_PROGRAMS, list);
+        await logAudit(env.DB, authUser, 'CREATE_PROGRAM', 'program', code, `Tambah program: ${name}`);
+        return json({ item, programs: mergePrograms(list) }, 201);
+      }
+
+      const progCodeMatch = pathname.match(/^\/api\/programs\/([a-z0-9_]+)$/i);
+      if (progCodeMatch && method === 'PUT') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const code = slugifyKey(progCodeMatch[1]);
+        const b = await readJsonBody(request);
+        const name = String(b.name || '').trim();
+        const shortName = String(b.shortName || name).trim().slice(0, 28);
+        const categories = Array.isArray(b.categories) ? b.categories.map((c) => String(c).trim()).filter(Boolean) : [];
+        if (name.length < 2 || categories.length === 0) {
+          return json({ error: 'Nama program dan minimal 1 kategori wajib diisi.' }, 400);
+        }
+        const list = await getWorkerRawPrograms(env.DB);
+        const idx = list.findIndex((x) => x.code === code);
+        const isBuiltin = PROGRAM_CODES.includes(code);
+        if (!isBuiltin && idx === -1) return json({ error: 'Program tidak ditemukan.' }, 404);
+        const updated: ProgramDef = {
+          code,
+          name,
+          shortName,
+          cluster: String(b.cluster || (isBuiltin ? PROGRAMS.find((p) => p.code === code)?.cluster || '' : 'Program Tambahan')).trim(),
+          description: String(b.description || '').trim(),
+          chartColor: /^#[0-9a-fA-F]{6}$/.test(String(b.chartColor || '')) ? String(b.chartColor) : '#0F766E',
+          defaultTarget: Math.max(0, Math.round(Number(b.defaultTarget) || 20)),
+          categories,
+          extraFields: Array.isArray(b.extraFields) ? (b.extraFields as ProgramDef['extraFields']) : [],
+          isCustom: !isBuiltin,
+          active: b.active !== false,
+        };
+        if (idx >= 0) list[idx] = updated;
+        else list.push(updated);
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_PROGRAMS, list);
+        await logAudit(env.DB, authUser, 'UPDATE_PROGRAM', 'program', code, `Ubah program: ${name}`);
+        return json({ item: updated, programs: mergePrograms(list) });
+      }
+
+      if (progCodeMatch && method === 'DELETE') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const code = slugifyKey(progCodeMatch[1]);
+        const list = await getWorkerRawPrograms(env.DB);
+        const filtered = list.filter((x) => x.code !== code);
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_PROGRAMS, filtered);
+        await logAudit(env.DB, authUser, PROGRAM_CODES.includes(code) ? 'RESET_PROGRAM' : 'DELETE_PROGRAM', 'program', code, `Hapus/reset program ${code}`);
+        return json({ ok: true, programs: mergePrograms(filtered) });
+      }
+
+      if (pathname === '/api/menus' && method === 'POST') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const b = await readJsonBody(request);
+        const label = String(b.label || '').trim();
+        const menuType = b.menu_type === 'tautan' || b.menu_type === 'program_filter' ? b.menu_type : 'halaman';
+        const target = String(b.target || '').trim();
+        if (label.length < 2) return json({ error: 'Nama menu wajib diisi.' }, 400);
+        if (menuType === 'tautan' && !isSafeExternalUrl(target)) return json({ error: 'Tautan harus diawali https:// atau http://' }, 400);
+        const list = await getWorkerCustomMenus(env.DB);
+        const baseId = slugifyKey(String(b.id || label)) || `menu_${Date.now()}`;
+        const id = list.some((x) => x.id === baseId) ? `${baseId}_${Date.now().toString().slice(-4)}` : baseId;
+        const item: CustomMenuItem = {
+          id,
+          label,
+          icon: (['file', 'book', 'megaphone', 'link', 'clipboard', 'folder', 'activity', 'map'].includes(String(b.icon))
+            ? String(b.icon)
+            : 'file') as CustomMenuItem['icon'],
+          menu_type: menuType,
+          target,
+          content: String(b.content || '').trim(),
+          allowed_roles: String(b.allowed_roles || 'admin,petugas').trim(),
+          sort_order: Math.max(0, Math.round(Number(b.sort_order) || 50)),
+          active: b.active !== false,
+        };
+        list.push(item);
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_MENUS, list);
+        await logAudit(env.DB, authUser, 'CREATE_MENU', 'menu', id, `Tambah menu: ${label}`);
+        return json({ item, customMenus: list.sort((a, b2) => a.sort_order - b2.sort_order) }, 201);
+      }
+
+      const menuIdMatch = pathname.match(/^\/api\/menus\/([a-z0-9_-]+)$/i);
+      if (menuIdMatch && method === 'PUT') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const id = menuIdMatch[1];
+        const b = await readJsonBody(request);
+        const label = String(b.label || '').trim();
+        const menuType = b.menu_type === 'tautan' || b.menu_type === 'program_filter' ? b.menu_type : 'halaman';
+        const target = String(b.target || '').trim();
+        if (label.length < 2) return json({ error: 'Nama menu wajib diisi.' }, 400);
+        if (menuType === 'tautan' && !isSafeExternalUrl(target)) return json({ error: 'Tautan harus diawali https:// atau http://' }, 400);
+        const list = await getWorkerCustomMenus(env.DB);
+        const idx = list.findIndex((x) => x.id === id);
+        if (idx === -1) return json({ error: 'Menu tidak ditemukan.' }, 404);
+        const updated: CustomMenuItem = {
+          id,
+          label,
+          icon: (['file', 'book', 'megaphone', 'link', 'clipboard', 'folder', 'activity', 'map'].includes(String(b.icon))
+            ? String(b.icon)
+            : 'file') as CustomMenuItem['icon'],
+          menu_type: menuType,
+          target,
+          content: String(b.content || '').trim(),
+          allowed_roles: String(b.allowed_roles || 'admin,petugas').trim(),
+          sort_order: Math.max(0, Math.round(Number(b.sort_order) || 50)),
+          active: b.active !== false,
+        };
+        list[idx] = updated;
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_MENUS, list);
+        await logAudit(env.DB, authUser, 'UPDATE_MENU', 'menu', id, `Ubah menu: ${label}`);
+        return json({ item: updated, customMenus: list.sort((a, b2) => a.sort_order - b2.sort_order) });
+      }
+
+      if (menuIdMatch && method === 'DELETE') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const id = menuIdMatch[1];
+        const list = await getWorkerCustomMenus(env.DB);
+        const filtered = list.filter((x) => x.id !== id);
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_MENUS, filtered);
+        await logAudit(env.DB, authUser, 'DELETE_MENU', 'menu', id, `Hapus menu: ${id}`);
+        return json({ ok: true, customMenus: filtered });
+      }
+
+      if (pathname === '/api/criteria' && method === 'POST') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const b = await readJsonBody(request);
+        const label = String(b.label || '').trim();
+        const key = slugifyKey(String(b.key || label));
+        const options = Array.isArray(b.options)
+          ? Array.from(new Set(b.options.map((o) => String(o).trim()).filter(Boolean)))
+          : [];
+        if (label.length < 2 || key.length < 2 || options.length === 0) {
+          return json({ error: 'Nama kriteria dan minimal 1 pilihan wajib diisi.' }, 400);
+        }
+        const list = await getWorkerCustomCriteria(env.DB);
+        if (list.some((x) => x.key === key)) return json({ error: `Kriteria "${key}" sudah ada.` }, 409);
+        const item: CustomCriteriaGroup = {
+          key,
+          label,
+          scope: String(b.scope || 'semua').trim(),
+          options,
+          required: b.required === true,
+          active: b.active !== false,
+        };
+        list.push(item);
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_CRITERIA, list);
+        await logAudit(env.DB, authUser, 'CREATE_CRITERIA', 'criteria', key, `Tambah kriteria: ${label}`);
+        return json({ item, customCriteria: list }, 201);
+      }
+
+      const critKeyMatch = pathname.match(/^\/api\/criteria\/([a-z0-9_]+)$/i);
+      if (critKeyMatch && method === 'PUT') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const key = slugifyKey(critKeyMatch[1]);
+        const b = await readJsonBody(request);
+        const label = String(b.label || '').trim();
+        const options = Array.isArray(b.options)
+          ? Array.from(new Set(b.options.map((o) => String(o).trim()).filter(Boolean)))
+          : [];
+        if (label.length < 2 || options.length === 0) {
+          return json({ error: 'Nama kriteria dan minimal 1 pilihan wajib diisi.' }, 400);
+        }
+        const list = await getWorkerCustomCriteria(env.DB);
+        const idx = list.findIndex((x) => x.key === key);
+        if (idx === -1) return json({ error: 'Kriteria tidak ditemukan.' }, 404);
+        const updated: CustomCriteriaGroup = {
+          key,
+          label,
+          scope: String(b.scope || 'semua').trim(),
+          options,
+          required: b.required === true,
+          active: b.active !== false,
+        };
+        list[idx] = updated;
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_CRITERIA, list);
+        await logAudit(env.DB, authUser, 'UPDATE_CRITERIA', 'criteria', key, `Ubah kriteria: ${label}`);
+        return json({ item: updated, customCriteria: list });
+      }
+
+      if (critKeyMatch && method === 'DELETE') {
+        if (!authUser) return json({ error: 'Sesi tidak valid.' }, 401);
+        if (authUser.role !== 'admin') return json({ error: 'Khusus Admin.' }, 403);
+        const key = slugifyKey(critKeyMatch[1]);
+        const list = await getWorkerCustomCriteria(env.DB);
+        const filtered = list.filter((x) => x.key !== key);
+        await writeWorkerConfigJson(env.DB, CONFIG_KEY_CRITERIA, filtered);
+        await logAudit(env.DB, authUser, 'DELETE_CRITERIA', 'criteria', key, `Hapus kriteria: ${key}`);
+        return json({ ok: true, customCriteria: filtered });
       }
 
       // Audit logs

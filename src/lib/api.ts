@@ -1,8 +1,13 @@
 import type {
+  AttachmentKind,
   AuditLogEntry,
+  CustomCriteriaGroup,
+  CustomMenuItem,
   MonthlySummaryResponse,
   ProgramCode,
+  ProgramDef,
   StaffMember,
+  VisitAttachmentMeta,
   VisitRecord,
   VisitStatus,
 } from '../shared/constants';
@@ -26,7 +31,9 @@ export interface VisitPayload {
   visit_date: string;
   program_code: ProgramCode;
   village: string;
-  dusun_rt_rw: string;
+  dusun: string;
+  rt_rw: string;
+  dusun_rt_rw?: string;
   patient_name: string;
   nik: string;
   gender: 'L' | 'P';
@@ -198,6 +205,79 @@ export const api = {
 
   getAuditLogs: () => apiRequest<{ items: AuditLogEntry[] }>('/api/audit-logs'),
 
+  getConfig: () =>
+    apiRequest<{
+      programs: ProgramDef[];
+      customMenus: CustomMenuItem[];
+      customCriteria: CustomCriteriaGroup[];
+    }>('/api/config'),
+
+  createProgram: (payload: Omit<ProgramDef, 'isCustom'>) =>
+    apiRequest<{ item: ProgramDef; programs: ProgramDef[] }>('/api/programs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateProgram: (code: string, payload: Omit<ProgramDef, 'isCustom'>) =>
+    apiRequest<{ item: ProgramDef; programs: ProgramDef[] }>(
+      `/api/programs/${encodeURIComponent(code)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteProgram: (code: string) =>
+    apiRequest<{ ok: boolean; programs: ProgramDef[] }>(
+      `/api/programs/${encodeURIComponent(code)}`,
+      { method: 'DELETE' }
+    ),
+
+  createMenu: (payload: Omit<CustomMenuItem, 'id'> & { id?: string }) =>
+    apiRequest<{ item: CustomMenuItem; customMenus: CustomMenuItem[] }>('/api/menus', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateMenu: (id: string, payload: Omit<CustomMenuItem, 'id'>) =>
+    apiRequest<{ item: CustomMenuItem; customMenus: CustomMenuItem[] }>(
+      `/api/menus/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteMenu: (id: string) =>
+    apiRequest<{ ok: boolean; customMenus: CustomMenuItem[] }>(
+      `/api/menus/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  createCriteria: (payload: Omit<CustomCriteriaGroup, 'key'> & { key?: string }) =>
+    apiRequest<{ item: CustomCriteriaGroup; customCriteria: CustomCriteriaGroup[] }>(
+      '/api/criteria',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateCriteria: (key: string, payload: Omit<CustomCriteriaGroup, 'key'>) =>
+    apiRequest<{ item: CustomCriteriaGroup; customCriteria: CustomCriteriaGroup[] }>(
+      `/api/criteria/${encodeURIComponent(key)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteCriteria: (key: string) =>
+    apiRequest<{ ok: boolean; customCriteria: CustomCriteriaGroup[] }>(
+      `/api/criteria/${encodeURIComponent(key)}`,
+      { method: 'DELETE' }
+    ),
+
   getD1Templates: () => apiRequest<D1TemplatesResponse>('/api/d1/templates'),
 
   testD1: () =>
@@ -222,4 +302,56 @@ export const api = {
         visits: number;
       };
     }>('/api/d1/export-sql'),
+
+  getVisitAttachments: (visitId: number) =>
+    apiRequest<{ items: VisitAttachmentMeta[] }>(`/api/visits/${visitId}/attachments`),
+
+  uploadAttachment: (
+    visitId: number,
+    payload: {
+      kind: AttachmentKind;
+      original_name: string;
+      mime_type: string;
+      data_base64: string;
+    }
+  ) =>
+    apiRequest<{ item: VisitAttachmentMeta }>(`/api/visits/${visitId}/attachments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getAllAttachments: (params?: { kind?: string; program?: string; village?: string; search?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.kind && params.kind !== 'semua') sp.set('kind', params.kind);
+    if (params?.program && params.program !== 'semua') sp.set('program', params.program);
+    if (params?.village && params.village !== 'semua') sp.set('village', params.village);
+    if (params?.search) sp.set('search', params.search);
+    const qs = sp.toString();
+    return apiRequest<{ items: VisitAttachmentMeta[] }>(`/api/attachments${qs ? `?${qs}` : ''}`);
+  },
+
+  fetchAttachmentBlob: async (attachmentId: number, download = false): Promise<Blob> => {
+    const headers: Record<string, string> = {};
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`;
+    }
+    const url = `/api/attachments/${attachmentId}/file${download ? '?download=1' : ''}`;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      let errMsg = `Gagal mengambil file (${res.status})`;
+      try {
+        const json = (await res.json()) as { error?: string };
+        if (json.error) errMsg = json.error;
+      } catch {
+        // biarkan fallback
+      }
+      throw new Error(errMsg);
+    }
+    return res.blob();
+  },
+
+  deleteAttachment: (attachmentId: number) =>
+    apiRequest<{ ok: boolean }>(`/api/attachments/${attachmentId}`, {
+      method: 'DELETE',
+    }),
 };

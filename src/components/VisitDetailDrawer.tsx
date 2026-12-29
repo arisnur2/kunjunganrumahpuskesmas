@@ -1,17 +1,51 @@
-import { useState } from 'react';
-import { X, CheckCircle2, Pencil, Trash2, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  PROGRAM_MAP,
+  X,
+  CheckCircle2,
+  Pencil,
+  Trash2,
+  ShieldCheck,
+  Camera,
+  FileText,
+  Eye,
+  Printer,
+  Download,
+  Upload,
+} from 'lucide-react';
+import {
+  PROGRAMS,
   STATUS_META,
+  STBM_PILLARS,
+  buildProgramMap,
   formatDateId,
+  formatFileSize,
+  isPreviewableImageMime,
+  isPreviewablePdfMime,
+  parseStbmPillars,
   safeParseExtra,
+  type CustomCriteriaGroup,
+  type ProgramDef,
+  type VisitAttachmentMeta,
   type VisitRecord,
 } from '../shared/constants';
-import type { AuthUser } from '../lib/api';
+import { api, type AuthUser } from '../lib/api';
+import {
+  AttachmentUploadField,
+  uploadPendingAttachments,
+  type PendingAttachment,
+} from './AttachmentUploadField';
+import {
+  AttachmentViewerModal,
+  printImageItemsSafely,
+  printPdfBlobSafely,
+  triggerBlobDownload,
+} from './AttachmentViewerModal';
 
 interface VisitDetailDrawerProps {
   visit: VisitRecord | null;
   currentUser: AuthUser | null;
+  programs?: ProgramDef[];
+  customCriteria?: CustomCriteriaGroup[];
   onClose: () => void;
   onVerifyToggle: (visit: VisitRecord) => Promise<void>;
   onEdit: (visit: VisitRecord) => void;
@@ -22,6 +56,8 @@ interface VisitDetailDrawerProps {
 export function VisitDetailDrawer({
   visit,
   currentUser,
+  programs = PROGRAMS,
+  customCriteria = [],
   onClose,
   onVerifyToggle,
   onEdit,
@@ -30,13 +66,53 @@ export function VisitDetailDrawer({
 }: VisitDetailDrawerProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [attachments, setAttachments] = useState<VisitAttachmentMeta[]>([]);
+  const [loadingAttach, setLoadingAttach] = useState(false);
+  const [attachErr, setAttachErr] = useState('');
+  const [previewItem, setPreviewItem] = useState<VisitAttachmentMeta | null>(null);
+  const [confirmAttachId, setConfirmAttachId] = useState<number | null>(null);
+  const [showUploadBox, setShowUploadBox] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+
+  const loadAttachments = useCallback(async (visitId: number) => {
+    setLoadingAttach(true);
+    setAttachErr('');
+    try {
+      const res = await api.getVisitAttachments(visitId);
+      setAttachments(res.items);
+    } catch (err) {
+      setAttachErr(err instanceof Error ? err.message : 'Gagal memuat lampiran.');
+    } finally {
+      setLoadingAttach(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!visit) {
+      setAttachments([]);
+      setShowUploadBox(false);
+      setPendingFiles([]);
+      setConfirmAttachId(null);
+      return;
+    }
+    setShowUploadBox(false);
+    setPendingFiles([]);
+    setConfirmAttachId(null);
+    loadAttachments(visit.id);
+  }, [visit, loadAttachments]);
 
   if (!visit) return null;
 
-  const prog = PROGRAM_MAP[visit.program_code];
+  const programMap = buildProgramMap(programs);
+  const prog = programMap[visit.program_code];
   const st = STATUS_META[visit.status];
   const extra = safeParseExtra(visit.extra_json);
+  const stbmPillars = parseStbmPillars(extra);
   const isAdmin = currentUser?.role === 'admin';
+  const extraCritItems = customCriteria.filter(
+    (c) => (c.scope === 'semua' || !c.scope || c.scope === visit.program_code) && extra[c.key]
+  );
 
   const handleVerify = async () => {
     setBusy(true);
@@ -54,6 +130,62 @@ export function VisitDetailDrawer({
       setConfirmDelete(false);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleDownloadAttachment = async (item: VisitAttachmentMeta) => {
+    try {
+      const blob = await api.fetchAttachmentBlob(item.id, true);
+      triggerBlobDownload(blob, item.original_name);
+    } catch (err) {
+      setAttachErr(err instanceof Error ? err.message : 'Gagal mengunduh file.');
+    }
+  };
+
+  const handlePrintAttachment = async (item: VisitAttachmentMeta) => {
+    try {
+      const blob = await api.fetchAttachmentBlob(item.id, false);
+      const url = URL.createObjectURL(blob);
+      if (isPreviewableImageMime(item.mime_type)) {
+        printImageItemsSafely(
+          `Lampiran Foto · ${visit.patient_name} (${visit.village})`,
+          [{ meta: { ...item, patient_name: visit.patient_name, village: visit.village, visit_date: visit.visit_date }, blobUrl: url }]
+        );
+      } else if (isPreviewablePdfMime(item.mime_type)) {
+        printPdfBlobSafely(url);
+      } else {
+        triggerBlobDownload(blob, item.original_name);
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      setAttachErr(err instanceof Error ? err.message : 'Gagal mencetak file.');
+    }
+  };
+
+  const handleDeleteAttachment = async (item: VisitAttachmentMeta) => {
+    try {
+      await api.deleteAttachment(item.id);
+      setConfirmAttachId(null);
+      setAttachments((prev) => prev.filter((a) => a.id !== item.id));
+    } catch (err) {
+      setAttachErr(err instanceof Error ? err.message : 'Gagal menghapus lampiran.');
+    }
+  };
+
+  const handleUploadMore = async () => {
+    if (pendingFiles.length === 0) return;
+    setUploadingFiles(true);
+    setAttachErr('');
+    try {
+      const res = await uploadPendingAttachments(visit.id, pendingFiles);
+      if (res.failed.length > 0) {
+        setAttachErr(`Sebagian file gagal diunggah: ${res.failed.join(', ')}`);
+      }
+      setPendingFiles([]);
+      setShowUploadBox(false);
+      await loadAttachments(visit.id);
+    } finally {
+      setUploadingFiles(false);
     }
   };
 
@@ -130,10 +262,14 @@ export function VisitDetailDrawer({
                 <dd className="font-medium text-[#13201E] mt-0.5">{visit.village}</dd>
               </div>
               <div>
-                <dt className="text-[#657570]">Dusun / RT / RW</dt>
-                <dd className="text-[#13201E] mt-0.5">{visit.dusun_rt_rw || '-'}</dd>
+                <dt className="text-[#657570]">Dusun</dt>
+                <dd className="font-medium text-[#13201E] mt-0.5">{visit.dusun || '-'}</dd>
               </div>
-              <div className="col-span-2">
+              <div>
+                <dt className="text-[#657570]">RT / RW</dt>
+                <dd className="font-mono text-[#13201E] mt-0.5">{visit.rt_rw || '-'}</dd>
+              </div>
+              <div>
                 <dt className="text-[#657570]">Petugas / Kader Pelaksana</dt>
                 <dd className="font-medium text-[#13201E] mt-0.5">{visit.officer_name}</dd>
               </div>
@@ -156,6 +292,60 @@ export function VisitDetailDrawer({
             </section>
           )}
 
+          {stbmPillars.length > 0 && (
+            <section className="pt-4 border-t border-[#EFF3F1]">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h3 className="text-xs font-semibold text-[#657570]">
+                  Kriteria 5 Pilar STBM Terpenuhi
+                </h3>
+                <span className="font-mono text-[11px] font-semibold text-[#0F766E] tabular-nums">
+                  {stbmPillars.length} / {STBM_PILLARS.length} pilar
+                </span>
+              </div>
+              <ul className="space-y-1.5 text-xs">
+                {STBM_PILLARS.map((p) => {
+                  const fulfilled = stbmPillars.includes(p.key);
+                  return (
+                    <li
+                      key={p.key}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border ${
+                        fulfilled
+                          ? 'bg-[#E8F3F1]/70 border-[#99D5C9] text-[#13201E]'
+                          : 'bg-[#F8FAF9] border-[#EFF3F1] text-[#8E9C97]'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          fulfilled ? 'bg-[#0F766E]' : 'bg-[#CBD5D0]'
+                        }`}
+                      />
+                      <span className={`flex-1 ${fulfilled ? 'font-medium' : ''}`}>{p.label}</span>
+                      <span className="text-[11px] font-medium shrink-0">
+                        {fulfilled ? 'Ya' : 'Belum'}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+
+          {extraCritItems.length > 0 && (
+            <section className="pt-4 border-t border-[#EFF3F1]">
+              <h3 className="text-xs font-semibold text-[#657570] mb-3">
+                Kriteria Pilihan Tambahan
+              </h3>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                {extraCritItems.map((c) => (
+                  <div key={c.key} className="py-2.5 px-3 rounded-lg bg-[#F6F8F7]">
+                    <dt className="text-[#657570] text-[11px]">{c.label}</dt>
+                    <dd className="font-medium text-[#13201E] mt-0.5">{extra[c.key]}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
+
           <section className="pt-4 border-t border-[#EFF3F1] space-y-3 text-xs">
             <div>
               <h3 className="font-semibold text-[#657570] mb-1">Temuan Lapangan</h3>
@@ -169,6 +359,154 @@ export function VisitDetailDrawer({
                 {visit.action_taken || 'Tidak ada catatan tindakan tambahan.'}
               </p>
             </div>
+          </section>
+
+          <section className="pt-4 border-t border-[#EFF3F1] space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-[#657570]">
+                Lampiran Foto & Dokumen ({attachments.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowUploadBox((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#0F766E] bg-[#E8F3F1] hover:bg-[#D5EBE7] rounded-md cursor-pointer"
+              >
+                <Upload className="w-3 h-3" />
+                {showUploadBox ? 'Tutup Upload' : 'Tambah File'}
+              </button>
+            </div>
+
+            {attachErr && (
+              <p className="text-[11px] text-[#BE123C] bg-[#FDEEEF] border border-[#F5C2C7] px-3 py-2 rounded-lg">
+                {attachErr}
+              </p>
+            )}
+
+            {showUploadBox && (
+              <div className="space-y-2.5">
+                <AttachmentUploadField
+                  items={pendingFiles}
+                  onChange={setPendingFiles}
+                  title="Upload Foto / Dokumen Tambahan"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={pendingFiles.length === 0 || uploadingFiles}
+                    onClick={handleUploadMore}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D615B] disabled:opacity-50 rounded-lg cursor-pointer"
+                  >
+                    {uploadingFiles ? 'Mengunggah...' : `Simpan ${pendingFiles.length} File`}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {loadingAttach ? (
+              <p className="text-[11px] text-[#657570]">Memuat lampiran...</p>
+            ) : attachments.length === 0 ? (
+              <p className="text-[11px] text-[#8E9C97]">
+                Belum ada foto atau dokumen yang dilampirkan pada kunjungan ini.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {attachments.map((item) => {
+                  const isImg = isPreviewableImageMime(item.mime_type);
+                  const canPrint = isImg || isPreviewablePdfMime(item.mime_type);
+                  return (
+                    <li
+                      key={item.id}
+                      className="p-2.5 rounded-lg bg-[#F8FAF9] border border-[#DDE4E0] space-y-2"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {isImg ? (
+                          <Camera className="w-4 h-4 text-[#0F766E] shrink-0" />
+                        ) : (
+                          <FileText className="w-4 h-4 text-[#0284C7] shrink-0" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className="text-xs font-medium text-[#13201E] truncate"
+                            title={item.original_name}
+                          >
+                            {item.original_name}
+                          </p>
+                          <p className="text-[11px] text-[#657570]">
+                            {item.kind === 'foto' ? 'Foto' : 'Dokumen'} · {formatFileSize(item.size_bytes)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {isAdmin && (
+                        confirmAttachId === item.id ? (
+                          <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-[#EFF3F1]">
+                            <span className="text-[11px] text-[#BE123C] mr-auto">Hapus file?</span>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmAttachId(null)}
+                              className="px-2 py-1 text-[11px] text-[#43534F] border border-[#DDE4E0] bg-white rounded cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAttachment(item)}
+                              className="px-2 py-1 text-[11px] font-semibold text-white bg-[#BE123C] rounded cursor-pointer"
+                            >
+                              Ya, Hapus
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#EFF3F1]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewItem({
+                                  ...item,
+                                  patient_name: visit.patient_name,
+                                  village: visit.village,
+                                  visit_date: visit.visit_date,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#13201E] bg-white border border-[#DDE4E0] hover:bg-[#EFF3F1] rounded cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                              Lihat
+                            </button>
+                            {canPrint && (
+                              <button
+                                type="button"
+                                onClick={() => handlePrintAttachment(item)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#13201E] bg-white border border-[#DDE4E0] hover:bg-[#EFF3F1] rounded cursor-pointer"
+                              >
+                                <Printer className="w-3 h-3" />
+                                Print
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadAttachment(item)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0F766E] bg-[#E8F3F1] hover:bg-[#D5EBE7] rounded cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              Download
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmAttachId(item.id)}
+                              className="ml-auto p-1 text-[#BE123C] hover:bg-[#FDEEEF] rounded cursor-pointer"
+                              aria-label={`Hapus ${item.original_name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </section>
 
           {visit.verified ? (
@@ -260,6 +598,13 @@ export function VisitDetailDrawer({
           )}
         </div>
       </aside>
+
+      <AttachmentViewerModal
+        item={previewItem}
+        onClose={() => setPreviewItem(null)}
+        onDelete={isAdmin ? handleDeleteAttachment : undefined}
+        onError={(msg) => setAttachErr(msg)}
+      />
     </div>
   );
 }

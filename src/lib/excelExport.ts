@@ -1,12 +1,16 @@
 import * as XLSX from 'xlsx';
 import {
   PROGRAMS,
-  PROGRAM_MAP,
   STATUS_META,
+  STBM_PILLARS,
+  buildProgramMap,
   formatYearMonthLabel,
+  parseStbmPillars,
   safeParseExtra,
   sanitizeExcelCell,
+  type CustomCriteriaGroup,
   type MonthlySummaryResponse,
+  type ProgramDef,
   type VisitRecord,
 } from '../shared/constants';
 
@@ -16,6 +20,8 @@ export function exportMonthlyWorkbook(params: {
   visits: VisitRecord[];
   puskesmasName?: string;
   programLabel?: string;
+  programs?: ProgramDef[];
+  customCriteria?: CustomCriteriaGroup[];
 }): void {
   const {
     yearMonth,
@@ -23,7 +29,10 @@ export function exportMonthlyWorkbook(params: {
     visits,
     puskesmasName = 'UPT Puskesmas Kebonagung',
     programLabel = 'Semua Program',
+    programs = PROGRAMS,
+    customCriteria = [],
   } = params;
+  const programMap = buildProgramMap(programs);
 
   const wb = XLSX.utils.book_new();
   const periodText = formatYearMonthLabel(yearMonth);
@@ -49,11 +58,11 @@ export function exportMonthlyWorkbook(params: {
   ];
 
   summary.programSummary.forEach((p, idx) => {
-    const def = PROGRAM_MAP[p.code];
+    const def = programMap[p.code];
     recapRows.push([
       idx + 1,
       sanitizeExcelCell(p.name),
-      sanitizeExcelCell(def.cluster),
+      sanitizeExcelCell(def?.cluster ?? 'Program Tambahan'),
       p.target,
       p.count,
       p.achievementPct,
@@ -96,7 +105,7 @@ export function exportMonthlyWorkbook(params: {
   const matrixHeader = [
     'No',
     'Desa / Wilayah',
-    ...PROGRAMS.map((p) => p.shortName),
+    ...programs.map((p) => p.shortName),
     'Total',
     'Selesai',
     'Tindak Lanjut',
@@ -115,7 +124,7 @@ export function exportMonthlyWorkbook(params: {
     matrixRows.push([
       idx + 1,
       sanitizeExcelCell(v.village),
-      ...PROGRAMS.map((p) => v.byProgram[p.code] ?? 0),
+      ...programs.map((p) => v.byProgram[p.code] ?? 0),
       v.total,
       v.selesai,
       v.tindak_lanjut,
@@ -127,7 +136,7 @@ export function exportMonthlyWorkbook(params: {
   wsMatrix['!cols'] = [
     { wch: 5 },
     { wch: 18 },
-    ...PROGRAMS.map(() => ({ wch: 11 })),
+    ...programs.map(() => ({ wch: 11 })),
     { wch: 9 },
     { wch: 9 },
     { wch: 13 },
@@ -136,7 +145,7 @@ export function exportMonthlyWorkbook(params: {
   XLSX.utils.book_append_sheet(wb, wsMatrix, 'Program x Desa');
 
   // Sheet 3: Tren Harian
-  const dailyHeader = ['Tanggal', 'Hari', ...PROGRAMS.map((p) => p.shortName), 'Total Harian'];
+  const dailyHeader = ['Tanggal', 'Hari', ...programs.map((p) => p.shortName), 'Total Harian'];
   const dailyRows: Array<Array<string | number>> = [
     [sanitizeExcelCell(`Tren Kunjungan Harian - ${periodText}`)],
     [],
@@ -147,12 +156,12 @@ export function exportMonthlyWorkbook(params: {
     dailyRows.push([
       d.date,
       d.day,
-      ...PROGRAMS.map((p) => Number(d[p.code] ?? 0)),
+      ...programs.map((p) => Number(d[p.code] ?? 0)),
       d.total,
     ]);
   }
   const wsDaily = XLSX.utils.aoa_to_sheet(dailyRows);
-  wsDaily['!cols'] = [{ wch: 13 }, { wch: 6 }, ...PROGRAMS.map(() => ({ wch: 11 })), { wch: 13 }];
+  wsDaily['!cols'] = [{ wch: 13 }, { wch: 6 }, ...programs.map(() => ({ wch: 11 })), { wch: 13 }];
   XLSX.utils.book_append_sheet(wb, wsDaily, 'Tren Harian');
 
   // Sheet 4: Data Lengkap Kunjungan
@@ -162,7 +171,8 @@ export function exportMonthlyWorkbook(params: {
       'Tanggal',
       'Program',
       'Desa',
-      'Dusun / RT / RW',
+      'Dusun',
+      'RT / RW',
       'Nama Pasien / KK',
       'NIK',
       'L/P',
@@ -179,21 +189,38 @@ export function exportMonthlyWorkbook(params: {
   ];
 
   visits.forEach((v, idx) => {
-    const prog = PROGRAM_MAP[v.program_code];
+    const prog = programMap[v.program_code];
     const extraObj = safeParseExtra(v.extra_json);
-    const extraSummary = prog
+    const progExtra = prog
       ? prog.extraFields
           .map((f) => (extraObj[f.key] ? `${f.label}: ${extraObj[f.key]}` : ''))
           .filter(Boolean)
-          .join(' | ')
-      : '';
+      : [];
+    const stbmKeys = parseStbmPillars(extraObj);
+    const stbmExtra =
+      stbmKeys.length > 0
+        ? [
+            `STBM 5 Pilar (${stbmKeys.length}/${STBM_PILLARS.length}): ${STBM_PILLARS.filter((p) =>
+              stbmKeys.includes(p.key)
+            )
+              .map((p) => p.label)
+              .join('; ')}`,
+          ]
+        : extraObj.stbm_kriteria
+          ? [`STBM 5 Pilar: ${extraObj.stbm_kriteria}`]
+          : [];
+    const critExtra = customCriteria
+      .filter((c) => (c.scope === 'semua' || !c.scope || c.scope === v.program_code) && extraObj[c.key])
+      .map((c) => `${c.label}: ${extraObj[c.key]}`);
+    const extraSummary = [...progExtra, ...stbmExtra, ...critExtra].join(' | ');
 
     detailRows.push([
       idx + 1,
       v.visit_date,
       sanitizeExcelCell(prog?.name ?? v.program_code),
       sanitizeExcelCell(v.village),
-      sanitizeExcelCell(v.dusun_rt_rw),
+      sanitizeExcelCell(v.dusun || ''),
+      sanitizeExcelCell(v.rt_rw || ''),
       sanitizeExcelCell(v.patient_name),
       sanitizeExcelCell(v.nik || '-'),
       v.gender,
@@ -215,7 +242,8 @@ export function exportMonthlyWorkbook(params: {
     { wch: 12 },
     { wch: 22 },
     { wch: 16 },
-    { wch: 20 },
+    { wch: 18 },
+    { wch: 13 },
     { wch: 22 },
     { wch: 20 },
     { wch: 5 },

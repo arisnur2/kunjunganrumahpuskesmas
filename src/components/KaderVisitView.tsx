@@ -4,27 +4,44 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock3,
+  Droplets,
   HeartHandshake,
   LogOut,
   RefreshCw,
 } from 'lucide-react';
 import {
   PROGRAMS,
-  PROGRAM_MAP,
   VILLAGES,
+  buildProgramMap,
+  buildStbmExtraFields,
+  combineDusunRtRw,
   formatDateId,
+  getCriteriaForProgram,
   getTodayIso,
+  parseStbmPillars,
+  safeParseExtra,
+  type CustomCriteriaGroup,
   type Gender,
   type ProgramCode,
+  type ProgramDef,
+  type StbmPillarKey,
   type VisitRecord,
   type VisitStatus,
 } from '../shared/constants';
 import { api, type AuthUser, type VisitPayload } from '../lib/api';
 import { PuskesmasMark } from './PuskesmasMark';
+import { StbmPillarsSelector } from './StbmPillarsSelector';
+import {
+  AttachmentUploadField,
+  uploadPendingAttachments,
+  type PendingAttachment,
+} from './AttachmentUploadField';
 
 interface KaderVisitViewProps {
   currentUser: AuthUser;
   puskesmasName: string;
+  programs?: ProgramDef[];
+  customCriteria?: CustomCriteriaGroup[];
   onLogout: () => void;
   onNotify: (text: string, type?: 'ok' | 'err') => void;
 }
@@ -35,27 +52,38 @@ const STATUS_LABEL: Record<VisitStatus, string> = {
   rujukan: 'Rujukan ke Puskesmas',
 };
 
+type KaderTab = 'visit' | 'stbm';
+
 export function KaderVisitView({
   currentUser,
   puskesmasName,
+  programs = PROGRAMS,
+  customCriteria = [],
   onLogout,
   onNotify,
 }: KaderVisitViewProps) {
-  const [programCode, setProgramCode] = useState<ProgramCode>('ilp');
+  const activePrograms = programs.filter((p) => p.active !== false);
+  const programMap = buildProgramMap(programs);
+  const defaultProg = programMap.ilp ?? activePrograms[0] ?? PROGRAMS[0];
+  const [activeTab, setActiveTab] = useState<KaderTab>('visit');
+  const [programCode, setProgramCode] = useState<ProgramCode>(defaultProg.code);
   const [visitDate, setVisitDate] = useState(getTodayIso());
   const [village, setVillage] = useState(VILLAGES[0]);
-  const [dusunRtRw, setDusunRtRw] = useState('');
+  const [dusun, setDusun] = useState('');
+  const [rtRw, setRtRw] = useState('');
   const [patientName, setPatientName] = useState('');
   const [nik, setNik] = useState('');
   const [gender, setGender] = useState<Gender>('P');
   const [age, setAge] = useState('');
   const [phone, setPhone] = useState('');
   const [officerName, setOfficerName] = useState(currentUser.name || 'Kader Puskesmas');
-  const [category, setCategory] = useState(PROGRAM_MAP.ilp.categories[0]);
+  const [category, setCategory] = useState(defaultProg.categories[0] ?? 'Kunjungan Rutin');
   const [findings, setFindings] = useState('');
   const [actionTaken, setActionTaken] = useState('');
   const [status, setStatus] = useState<VisitStatus>('selesai');
   const [extra, setExtra] = useState<Record<string, string>>({});
+  const [stbmPillars, setStbmPillars] = useState<StbmPillarKey[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -82,12 +110,30 @@ export function KaderVisitView({
     loadMyVisits();
   }, [loadMyVisits]);
 
-  const activeDef = PROGRAM_MAP[programCode];
+  const isStbmMode = activeTab === 'stbm';
+  const activeDef = programMap[programCode] ?? defaultProg;
+  const applicableCriteria = getCriteriaForProgram(
+    customCriteria,
+    isStbmMode ? 'kesling' : activeDef.code
+  );
+  const showStbmSelector =
+    isStbmMode || activeDef.code === 'kesling' || category.toLowerCase().includes('stbm');
+
+  const handleTabSwitch = (tab: KaderTab) => {
+    setActiveTab(tab);
+    setError('');
+    setSuccessMsg('');
+    if (tab === 'stbm') {
+      setExtra({});
+    }
+  };
 
   const handleProgramSwitch = (code: ProgramCode) => {
+    const def = programMap[code] ?? defaultProg;
     setProgramCode(code);
-    setCategory(PROGRAM_MAP[code].categories[0]);
+    setCategory(def.categories[0] ?? 'Kunjungan Rutin');
     setExtra({});
+    setStbmPillars([]);
     setError('');
     setSuccessMsg('');
   };
@@ -101,6 +147,8 @@ export function KaderVisitView({
     setActionTaken('');
     setStatus('selesai');
     setExtra({});
+    setStbmPillars([]);
+    setPendingFiles([]);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -108,28 +156,53 @@ export function KaderVisitView({
     setError('');
     setSuccessMsg('');
 
+    if (isStbmMode && stbmPillars.length === 0) {
+      const msg =
+        'Pilih minimal 1 kriteria dari 5 Pilar STBM (bisa salah satu, beberapa, atau semua).';
+      setError(msg);
+      onNotify(msg, 'err');
+      return;
+    }
+
+    const stbmExtra = showStbmSelector ? buildStbmExtraFields(stbmPillars) : null;
+    const mergedExtra: Record<string, string> = stbmExtra
+      ? { ...extra, ...stbmExtra }
+      : { ...extra };
+
     const payload: VisitPayload = {
       visit_date: visitDate,
-      program_code: programCode,
+      program_code: isStbmMode ? 'kesling' : programCode,
       village,
-      dusun_rt_rw: dusunRtRw.trim(),
+      dusun: dusun.trim(),
+      rt_rw: rtRw.trim(),
+      dusun_rt_rw: combineDusunRtRw(dusun, rtRw),
       patient_name: patientName.trim(),
       nik: nik.trim(),
       gender,
       age: age.trim() === '' ? null : Number(age),
       phone: phone.trim(),
       officer_name: officerName.trim() || currentUser.name || 'Kader Puskesmas',
-      category,
+      category: isStbmMode ? 'STBM 5 Pilar' : category,
       findings: findings.trim(),
       action_taken: actionTaken.trim(),
       status,
-      extra,
+      extra: mergedExtra,
     };
 
     setSubmitting(true);
     try {
-      await api.createVisit(payload);
-      const msg = `Laporan kunjungan rumah ${activeDef.shortName} berhasil dikirim.`;
+      const res = await api.createVisit(payload);
+      let attachNote = '';
+      if (res.item?.id && pendingFiles.length > 0) {
+        const up = await uploadPendingAttachments(res.item.id, pendingFiles);
+        if (up.uploaded > 0) attachNote = ` beserta ${up.uploaded} lampiran`;
+        if (up.failed.length > 0) {
+          onNotify(`Sebagian lampiran gagal diunggah: ${up.failed.join(', ')}`, 'err');
+        }
+      }
+      const msg = isStbmMode
+        ? `Laporan 5 Pilar STBM (${stbmExtra?.stbm_jumlah || ''})${attachNote} berhasil dikirim.`
+        : `Laporan kunjungan rumah ${activeDef.shortName}${attachNote} berhasil dikirim.`;
       setSuccessMsg(msg);
       onNotify(msg, 'ok');
       resetFormAfterSave();
@@ -182,20 +255,61 @@ export function KaderVisitView({
       </header>
 
       <main className="flex-1 max-w-[1080px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Only 2 menus for Kader: Entri Kunjungan & Entri 5 Pilar STBM */}
+        <div
+          className="inline-flex flex-wrap items-center gap-1.5 bg-white border border-[#DDE4E0] rounded-xl p-1.5 max-w-full"
+          role="tablist"
+          aria-label="Menu Kader"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'visit'}
+            onClick={() => handleTabSwitch('visit')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'visit'
+                ? 'bg-[#0F766E] text-white'
+                : 'text-[#43534F] hover:bg-[#F3F6F5]'
+            }`}
+          >
+            <ClipboardCheck className="w-3.5 h-3.5" />
+            Entri Kunjungan
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'stbm'}
+            onClick={() => handleTabSwitch('stbm')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'stbm'
+                ? 'bg-[#0F766E] text-white'
+                : 'text-[#43534F] hover:bg-[#F3F6F5]'
+            }`}
+          >
+            <Droplets className="w-3.5 h-3.5" />
+            Entri 5 Pilar STBM
+          </button>
+        </div>
+
         {/* Welcome Header & Personal Stats */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           <div className="lg:col-span-6 bg-[#0D2926] text-white rounded-2xl p-6 flex flex-col justify-between">
             <div>
               <div className="inline-flex items-center gap-2 text-xs font-medium text-[#99F6E4]">
-                <HeartHandshake className="w-4 h-4" />
-                <span>Formulir Khusus Kader</span>
+                {isStbmMode ? (
+                  <Droplets className="w-4 h-4" />
+                ) : (
+                  <HeartHandshake className="w-4 h-4" />
+                )}
+                <span>{isStbmMode ? 'Menu 5 Pilar STBM · Kader' : 'Formulir Khusus Kader'}</span>
               </div>
               <h1 className="mt-2 font-display text-2xl font-semibold leading-snug">
-                Entri Kunjungan Rumah Kader
+                {isStbmMode ? 'Entri 5 Pilar STBM Kader' : 'Entri Kunjungan Rumah Kader'}
               </h1>
               <p className="mt-2 text-xs sm:text-sm text-[#B4D0CA] leading-relaxed">
-                Catat hasil kunjungan rumah warga di wilayah {puskesmasName}. Data yang Anda kirim
-                otomatis masuk ke antrean verifikasi Admin.
+                {isStbmMode
+                  ? `Catat pemenuhan kriteria 5 Pilar STBM (salah satu, beberapa, atau semua pilar) di wilayah ${puskesmasName}.`
+                  : `Catat hasil kunjungan rumah warga di wilayah ${puskesmasName}. Data yang Anda kirim otomatis masuk ke antrean verifikasi Admin.`}
               </p>
             </div>
             <p className="mt-4 pt-3 border-t border-white/10 text-[11px] text-[#9BC4BC]">
@@ -230,45 +344,51 @@ export function KaderVisitView({
           </div>
         </section>
 
-        {/* Home Visit Entry Form */}
+        {/* Home Visit / 5 Pilar STBM Entry Form */}
         <section className="bg-white border border-[#DDE4E0] rounded-2xl p-5 sm:p-7">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-5 border-b border-[#EFF3F1]">
             <div>
               <h2 className="font-display text-lg font-semibold text-[#13201E]">
-                Input Data Kunjungan Rumah
+                {isStbmMode ? 'Input Data 5 Pilar STBM' : 'Input Data Kunjungan Rumah'}
               </h2>
               <p className="text-xs text-[#657570] mt-0.5">
-                Pilih program layanan terlebih dahulu, lalu lengkapi identitas sasaran dan hasil kunjungan.
+                {isStbmMode
+                  ? 'Lengkapi identitas rumah tangga, lalu centang kriteria 5 Pilar STBM yang terpenuhi.'
+                  : 'Pilih program layanan terlebih dahulu, lalu lengkapi identitas sasaran dan hasil kunjungan.'}
               </p>
             </div>
-            <p className="text-xs font-medium text-[#0F766E]">{activeDef.cluster}</p>
+            <p className="text-xs font-medium text-[#0F766E]">
+              {isStbmMode ? 'Program Kesling · STBM 5 Pilar' : activeDef.cluster}
+            </p>
           </div>
 
-          {/* Program Selector */}
-          <div className="mt-5">
-            <label className="block text-xs font-medium text-[#43534F] mb-2">
-              Program Kunjungan
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {PROGRAMS.map((prog) => {
-                const selected = prog.code === programCode;
-                return (
-                  <button
-                    key={prog.code}
-                    type="button"
-                    onClick={() => handleProgramSwitch(prog.code)}
-                    className={`px-3 py-2.5 rounded-xl text-xs font-medium border text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                        : 'bg-[#F8FAF9] text-[#43534F] border-[#DDE4E0] hover:border-[#0F766E]/50 hover:text-[#0F766E]'
-                    }`}
-                  >
-                    <span className="block truncate font-semibold">{prog.shortName}</span>
-                  </button>
-                );
-              })}
+          {/* Program Selector (hidden in dedicated 5 Pilar STBM mode) */}
+          {!isStbmMode && (
+            <div className="mt-5">
+              <label className="block text-xs font-medium text-[#43534F] mb-2">
+                Program Kunjungan
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {activePrograms.map((prog) => {
+                  const selected = prog.code === programCode;
+                  return (
+                    <button
+                      key={prog.code}
+                      type="button"
+                      onClick={() => handleProgramSwitch(prog.code)}
+                      className={`px-3 py-2.5 rounded-xl text-xs font-medium border text-left transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                          : 'bg-[#F8FAF9] text-[#43534F] border-[#DDE4E0] hover:border-[#0F766E]/50 hover:text-[#0F766E]'
+                      }`}
+                    >
+                      <span className="block truncate font-semibold">{prog.shortName}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {error && (
             <div className="mt-5 flex items-start gap-2.5 px-4 py-3 rounded-lg bg-[#FDEEEF] border border-[#F5C2C7] text-[#BE123C] text-xs">
@@ -320,13 +440,26 @@ export function KaderVisitView({
 
               <div>
                 <label className="block text-xs font-medium text-[#43534F] mb-1.5">
-                  Dusun / RT / RW
+                  Dusun
                 </label>
                 <input
                   type="text"
-                  value={dusunRtRw}
-                  onChange={(e) => setDusunRtRw(e.target.value)}
-                  placeholder="Contoh: Krajan RT 02 / RW 01"
+                  value={dusun}
+                  onChange={(e) => setDusun(e.target.value)}
+                  placeholder="Contoh: Krajan"
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                  RT / RW
+                </label>
+                <input
+                  type="text"
+                  value={rtRw}
+                  onChange={(e) => setRtRw(e.target.value)}
+                  placeholder="Contoh: RT 02 / RW 01"
                   className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                 />
               </div>
@@ -421,63 +554,132 @@ export function KaderVisitView({
               </div>
             </div>
 
-            {/* Row 3: Kategori & Detail Khusus Program */}
+            {/* Row 3: Kategori & Detail Khusus Program / 5 Pilar STBM */}
             <div className="pt-4 border-t border-[#EFF3F1]">
               <p className="text-xs font-semibold text-[#13201E] mb-3">
-                Rincian Program {activeDef.name}
+                {isStbmMode
+                  ? 'Kriteria 5 Pilar STBM'
+                  : `Rincian Program ${activeDef.name}`}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-[#43534F] mb-1.5">
-                    Kategori Kunjungan *
-                  </label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
-                  >
-                    {activeDef.categories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
+              {isStbmMode ? (
+                <div className="space-y-4">
+                  <StbmPillarsSelector
+                    selected={stbmPillars}
+                    onChange={setStbmPillars}
+                    required
+                  />
+                  {applicableCriteria.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {applicableCriteria.map((crit) => (
+                        <div key={`crit_stbm_${crit.key}`}>
+                          <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                            {crit.label}
+                          </label>
+                          <select
+                            value={extra[crit.key] ?? ''}
+                            onChange={(e) =>
+                              setExtra((prev) => ({ ...prev, [crit.key]: e.target.value }))
+                            }
+                            className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                          >
+                            <option value="">-- Pilih --</option>
+                            {crit.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-
-                {activeDef.extraFields.map((field) => (
-                  <div key={field.key}>
-                    <label className="block text-xs font-medium text-[#43534F] mb-1.5">
-                      {field.label}
-                    </label>
-                    {field.type === 'select' && field.options ? (
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                        Kategori Kunjungan *
+                      </label>
                       <select
-                        value={extra[field.key] ?? ''}
-                        onChange={(e) =>
-                          setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
+                        value={category}
+                        onChange={(e) => setCategory(e.target.value)}
                         className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                       >
-                        <option value="">-- Pilih --</option>
-                        {field.options.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
+                        {activeDef.categories.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
                           </option>
                         ))}
                       </select>
-                    ) : (
-                      <input
-                        type={field.type === 'number' ? 'number' : 'text'}
-                        value={extra[field.key] ?? ''}
-                        onChange={(e) =>
-                          setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
-                        placeholder={field.placeholder || ''}
-                        className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
-                      />
-                    )}
+                    </div>
+
+                    {activeDef.extraFields.map((field) => (
+                      <div key={field.key}>
+                        <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                          {field.label}
+                        </label>
+                        {field.type === 'select' && field.options ? (
+                          <select
+                            value={extra[field.key] ?? ''}
+                            onChange={(e) =>
+                              setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))
+                            }
+                            className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                          >
+                            <option value="">-- Pilih --</option>
+                            {field.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type={field.type === 'number' ? 'number' : 'text'}
+                            value={extra[field.key] ?? ''}
+                            onChange={(e) =>
+                              setExtra((prev) => ({ ...prev, [field.key]: e.target.value }))
+                            }
+                            placeholder={field.placeholder || ''}
+                            className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                          />
+                        )}
+                      </div>
+                    ))}
+                    {applicableCriteria.map((crit) => (
+                      <div key={`crit_${crit.key}`}>
+                        <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                          {crit.label}
+                        </label>
+                        <select
+                          value={extra[crit.key] ?? ''}
+                          onChange={(e) =>
+                            setExtra((prev) => ({ ...prev, [crit.key]: e.target.value }))
+                          }
+                          className="w-full px-3 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                        >
+                          <option value="">-- Pilih --</option>
+                          {crit.options.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                  {showStbmSelector && (
+                    <div className="mt-4">
+                      <StbmPillarsSelector
+                        selected={stbmPillars}
+                        onChange={setStbmPillars}
+                        compact
+                      />
+                    </div>
+                  )}
+                </>
+              )}
             </div>
 
             {/* Row 4: Temuan, Tindakan, Status */}
@@ -509,6 +711,19 @@ export function KaderVisitView({
               </div>
             </div>
 
+            {/* Upload Foto & Dokumen */}
+            <div className="pt-4 border-t border-[#EFF3F1]">
+              <AttachmentUploadField
+                items={pendingFiles}
+                onChange={setPendingFiles}
+                title={
+                  isStbmMode
+                    ? 'Upload Foto & Dokumen 5 Pilar STBM'
+                    : 'Upload Foto & Dokumen Kunjungan'
+                }
+              />
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-2">
               <div className="w-full sm:w-64">
                 <label className="block text-xs font-medium text-[#43534F] mb-1.5">
@@ -531,7 +746,11 @@ export function KaderVisitView({
                 className="inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0B5D57] disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ClipboardCheck className="w-4 h-4" />
-                {submitting ? 'Menyimpan...' : 'Kirim Laporan Kader'}
+                {submitting
+                  ? 'Menyimpan...'
+                  : isStbmMode
+                    ? 'Kirim Data 5 Pilar STBM'
+                    : 'Kirim Laporan Kader'}
               </button>
             </div>
           </form>
@@ -576,6 +795,8 @@ export function KaderVisitView({
                     <th className="py-3 px-5 whitespace-nowrap">Tanggal</th>
                     <th className="py-3 px-4 whitespace-nowrap">Program</th>
                     <th className="py-3 px-4 whitespace-nowrap">Desa</th>
+                    <th className="py-3 px-4 whitespace-nowrap">Dusun</th>
+                    <th className="py-3 px-4 whitespace-nowrap">RT / RW</th>
                     <th className="py-3 px-4 whitespace-nowrap">Nama Warga</th>
                     <th className="py-3 px-4 whitespace-nowrap">Status</th>
                     <th className="py-3 px-5 whitespace-nowrap text-right">Verifikasi</th>
@@ -583,17 +804,30 @@ export function KaderVisitView({
                 </thead>
                 <tbody className="divide-y divide-[#EFF3F1] text-xs">
                   {myVisits.map((visit) => {
-                    const prog = PROGRAM_MAP[visit.program_code];
+                    const prog = programMap[visit.program_code];
+                    const stbmCount = parseStbmPillars(safeParseExtra(visit.extra_json)).length;
                     return (
                       <tr key={visit.id} className="hover:bg-[#F8FAF9] transition-colors">
                         <td className="py-3 px-5 font-mono text-[#43534F] whitespace-nowrap">
                           {formatDateId(visit.visit_date)}
                         </td>
                         <td className="py-3 px-4 font-medium text-[#13201E] whitespace-nowrap">
-                          {prog?.shortName ?? visit.program_code}
+                          {stbmCount > 0 ? (
+                            <span className="inline-flex items-center gap-1.5 text-[#0F766E]">
+                              STBM 5 Pilar ({stbmCount}/5)
+                            </span>
+                          ) : (
+                            prog?.shortName ?? visit.program_code
+                          )}
                         </td>
                         <td className="py-3 px-4 text-[#43534F] whitespace-nowrap">
                           {visit.village}
+                        </td>
+                        <td className="py-3 px-4 text-[#43534F] whitespace-nowrap">
+                          {visit.dusun || '-'}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-[#43534F] whitespace-nowrap">
+                          {visit.rt_rw || '-'}
                         </td>
                         <td className="py-3 px-4 font-medium text-[#13201E] whitespace-nowrap">
                           {visit.patient_name}

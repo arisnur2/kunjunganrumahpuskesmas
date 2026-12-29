@@ -3,6 +3,8 @@ import {
   LayoutDashboard,
   FilePlus2,
   Table2,
+  Map as MapIcon,
+  Droplets,
   CalendarRange,
   FolderKanban,
   ShieldCheck,
@@ -16,11 +18,17 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import {
-  PROGRAM_MAP,
+  PROGRAMS,
+  buildProgramMap,
   formatYearMonthLabel,
   getCurrentYearMonth,
+  isSafeExternalUrl,
+  menuAllowedForRole,
+  type CustomCriteriaGroup,
+  type CustomMenuItem,
   type MonthlySummaryResponse,
   type ProgramCode,
+  type ProgramDef,
   type StaffMember,
   type VisitRecord,
 } from './shared/constants';
@@ -31,19 +39,24 @@ import { AuthModal, type LoginPortalMode } from './components/AuthModal';
 import { LandingView } from './components/LandingView';
 import { KaderVisitView } from './components/KaderVisitView';
 import { OverviewView } from './components/OverviewView';
+import { MappingView } from './components/MappingView';
+import { StbmView } from './components/StbmView';
 import { VisitFormView } from './components/VisitFormView';
 import { VisitTableView } from './components/VisitTableView';
 import { VisitDetailDrawer } from './components/VisitDetailDrawer';
 import { MonthlyRecapView } from './components/MonthlyRecapView';
 import { ProgramsView } from './components/ProgramsView';
 import { AdminPanelView } from './components/AdminPanelView';
+import { CustomMenuPageView, renderCustomMenuIcon } from './components/CustomMenuPageView';
 
-type TabId = 'overview' | 'input' | 'data' | 'recap' | 'programs' | 'admin';
+type TabId = 'overview' | 'input' | 'data' | 'mapping' | 'stbm' | 'recap' | 'programs' | 'admin' | 'custom_menu';
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Ringkasan', icon: LayoutDashboard },
   { id: 'input', label: 'Input Kunjungan', icon: FilePlus2 },
   { id: 'data', label: 'Data Kunjungan', icon: Table2 },
+  { id: 'mapping', label: 'Pemetaan', icon: MapIcon },
+  { id: 'stbm', label: '5 Pilar STBM', icon: Droplets },
   { id: 'recap', label: 'Rekap Bulanan', icon: CalendarRange },
   { id: 'programs', label: 'Program Layanan', icon: FolderKanban },
   { id: 'admin', label: 'Panel Admin', icon: ShieldCheck },
@@ -69,8 +82,14 @@ export default function App() {
   const [visits, setVisits] = useState<VisitRecord[]>([]);
   const [visitsTotal, setVisitsTotal] = useState(0);
   const [visitsRedacted, setVisitsRedacted] = useState(true);
+  const [mapVisits, setMapVisits] = useState<VisitRecord[]>([]);
+  const [loadingMapVisits, setLoadingMapVisits] = useState(false);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
+  const [programs, setPrograms] = useState<ProgramDef[]>(PROGRAMS);
+  const [customMenus, setCustomMenus] = useState<CustomMenuItem[]>([]);
+  const [customCriteria, setCustomCriteria] = useState<CustomCriteriaGroup[]>([]);
+  const [activeCustomMenuId, setActiveCustomMenuId] = useState<string | null>(null);
 
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [loadingVisits, setLoadingVisits] = useState(true);
@@ -150,6 +169,17 @@ export default function App() {
     }
   }, []);
 
+  const loadDynamicConfig = useCallback(async () => {
+    try {
+      const cfg = await api.getConfig();
+      if (Array.isArray(cfg.programs) && cfg.programs.length > 0) setPrograms(cfg.programs);
+      if (Array.isArray(cfg.customMenus)) setCustomMenus(cfg.customMenus);
+      if (Array.isArray(cfg.customCriteria)) setCustomCriteria(cfg.customCriteria);
+    } catch {
+      // biarkan fallback default
+    }
+  }, []);
+
   const loadReferenceData = useCallback(async () => {
     try {
       const [staffRes, settingsRes] = await Promise.all([api.getStaff(), api.getSettings()]);
@@ -160,14 +190,31 @@ export default function App() {
     }
   }, []);
 
+  const loadMapVisits = useCallback(async () => {
+    setLoadingMapVisits(true);
+    try {
+      const data = await api.getVisits({ month: yearMonth, limit: 1000 });
+      setMapVisits(data.items);
+    } catch {
+      // tetap gunakan data sebelumnya jika gagal
+    } finally {
+      setLoadingMapVisits(false);
+    }
+  }, [yearMonth]);
+
   const refreshAll = useCallback(async () => {
-    await Promise.all([loadSummary(), loadVisits(), loadReferenceData()]);
-  }, [loadSummary, loadVisits, loadReferenceData]);
+    await Promise.all([loadSummary(), loadVisits(), loadMapVisits(), loadReferenceData(), loadDynamicConfig()]);
+  }, [loadSummary, loadVisits, loadMapVisits, loadReferenceData, loadDynamicConfig]);
 
   useEffect(() => {
     loadAuthStatus();
     loadPublicSettings();
   }, [loadAuthStatus, loadPublicSettings]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    loadDynamicConfig();
+  }, [currentUser, loadDynamicConfig]);
 
   useEffect(() => {
     if (!currentUser || currentUser.role === 'kader') return;
@@ -184,13 +231,19 @@ export default function App() {
     loadVisits();
   }, [currentUser, loadVisits]);
 
+  useEffect(() => {
+    if (!currentUser || currentUser.role === 'kader') return;
+    loadMapVisits();
+  }, [currentUser, loadMapVisits]);
+
   const handleExportExcel = async () => {
     try {
       const activeProg =
         activeTab === 'data' ? tableFilters.program : overviewProgram;
+      const programMap = buildProgramMap(programs);
       const programLabel =
         activeProg !== 'semua'
-          ? PROGRAM_MAP[activeProg as ProgramCode]?.name ?? activeProg
+          ? programMap[activeProg]?.name ?? activeProg
           : 'Semua Program';
 
       const [sumData, visitData] = await Promise.all([
@@ -211,6 +264,8 @@ export default function App() {
         visits: visitData.items,
         puskesmasName: settings.puskesmas_name || 'UPT Puskesmas Kebonagung',
         programLabel,
+        programs,
+        customCriteria,
       });
       showToast('File Excel (.xlsx) berhasil diunduh.');
     } catch (err) {
@@ -225,7 +280,12 @@ export default function App() {
     setVisits([]);
     setVisitsTotal(0);
     setVisitsRedacted(true);
+    setMapVisits([]);
     setStaff([]);
+    setPrograms(PROGRAMS);
+    setCustomMenus([]);
+    setCustomCriteria([]);
+    setActiveCustomMenuId(null);
     setEditingVisit(null);
     setSelectedVisit(null);
     setActiveTab('overview');
@@ -237,6 +297,8 @@ export default function App() {
     setCurrentUser(user);
     setNeedsSetup(false);
     setActiveTab('overview');
+    setActiveCustomMenuId(null);
+    await loadDynamicConfig();
     if (user.role !== 'kader') {
       await refreshAll();
     }
@@ -292,13 +354,23 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const activeCustomMenu = activeCustomMenuId
+    ? customMenus.find((m) => m.id === activeCustomMenuId) ?? null
+    : null;
+  const visibleCustomMenus = currentUser
+    ? customMenus.filter((m) => menuAllowedForRole(m, currentUser.role))
+    : [];
+
   const pageTitleMap: Record<TabId, string> = {
     overview: 'Ringkasan Kunjungan',
     input: editingVisit ? `Edit Kunjungan #${editingVisit.id}` : 'Input Kunjungan Rumah',
     data: 'Data Kunjungan',
+    mapping: 'Pemetaan Wilayah & Penyakit',
+    stbm: '5 Pilar STBM',
     recap: 'Rekap Bulanan',
-    programs: '10 Program Layanan',
+    programs: `${programs.filter((p) => p.active !== false).length} Program Layanan`,
     admin: 'Panel Admin',
+    custom_menu: activeCustomMenu?.label || 'Menu Tambahan',
   };
 
   if (!currentUser) {
@@ -349,6 +421,8 @@ export default function App() {
         <KaderVisitView
           currentUser={currentUser}
           puskesmasName={settings.puskesmas_name || 'UPT Puskesmas Kebonagung'}
+          programs={programs}
+          customCriteria={customCriteria}
           onLogout={handleLogout}
           onNotify={showToast}
         />
@@ -439,6 +513,58 @@ export default function App() {
               </button>
             );
           })}
+
+          {visibleCustomMenus.length > 0 && (
+            <div className="pt-4 mt-4 border-t border-white/10 space-y-1">
+              <p className="px-3 pb-1.5 text-[11px] font-medium text-[#7AA89F]">
+                Menu Tambahan
+              </p>
+              {visibleCustomMenus.map((cm) => {
+                if (cm.menu_type === 'tautan' && isSafeExternalUrl(cm.target)) {
+                  return (
+                    <a
+                      key={cm.id}
+                      href={cm.target}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] font-medium text-[#B4D0CA] hover:bg-white/7 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {renderCustomMenuIcon(cm.icon, 'w-4 h-4 shrink-0 text-[#84AEA6]')}
+                      <span className="truncate">{cm.label}</span>
+                    </a>
+                  );
+                }
+                const active = activeTab === 'custom_menu' && activeCustomMenuId === cm.id;
+                return (
+                  <button
+                    key={cm.id}
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      if (cm.menu_type === 'program_filter' && cm.target) {
+                        setTableFilters((f) => ({ ...f, program: cm.target }));
+                        setActiveTab('data');
+                        return;
+                      }
+                      setActiveCustomMenuId(cm.id);
+                      setActiveTab('custom_menu');
+                    }}
+                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#17443F] text-white'
+                        : 'text-[#B4D0CA] hover:bg-white/7 hover:text-white'
+                    }`}
+                  >
+                    {renderCustomMenuIcon(
+                      cm.icon,
+                      `w-4 h-4 shrink-0 ${active ? 'text-[#5EEAD4]' : 'text-[#84AEA6]'}`
+                    )}
+                    <span className="truncate">{cm.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </nav>
 
         <div className="p-4 border-t border-white/10 space-y-3">
@@ -586,6 +712,7 @@ export default function App() {
               summary={summary}
               recentVisits={visits}
               loading={loadingSummary}
+              programs={programs}
               selectedProgram={overviewProgram}
               onSelectProgram={setOverviewProgram}
               onOpenVisitDetail={setSelectedVisit}
@@ -599,6 +726,8 @@ export default function App() {
               editingVisit={editingVisit}
               staff={staff}
               currentUser={currentUser}
+              programs={programs}
+              customCriteria={customCriteria}
               onRequestAuth={(mode = 'karyawan') => openLogin(mode)}
               onCancelEdit={() => {
                 setEditingVisit(null);
@@ -621,6 +750,7 @@ export default function App() {
               total={visitsTotal}
               loading={loadingVisits}
               redacted={visitsRedacted}
+              programs={programs}
               filters={tableFilters}
               onFiltersChange={setTableFilters}
               onOpenDetail={setSelectedVisit}
@@ -629,11 +759,42 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'mapping' && (
+            <MappingView
+              yearMonth={yearMonth}
+              visits={mapVisits}
+              loading={loadingMapVisits}
+              programs={programs}
+              onOpenVisitDetail={setSelectedVisit}
+              onFilterTableByVillage={(villageName) => {
+                setTableFilters((f) => ({ ...f, village: villageName }));
+                setActiveTab('data');
+              }}
+            />
+          )}
+
+          {activeTab === 'stbm' && (
+            <StbmView
+              yearMonth={yearMonth}
+              visits={mapVisits}
+              loading={loadingMapVisits}
+              staff={staff}
+              currentUser={currentUser}
+              customCriteria={customCriteria}
+              onOpenVisitDetail={setSelectedVisit}
+              onSaved={async (msg) => {
+                await refreshAll();
+                showToast(msg);
+              }}
+            />
+          )}
+
           {activeTab === 'recap' && (
             <MonthlyRecapView
               summary={summary}
               settings={settings}
               loading={loadingSummary}
+              programs={programs}
               onExportExcel={handleExportExcel}
             />
           )}
@@ -641,6 +802,7 @@ export default function App() {
           {activeTab === 'programs' && (
             <ProgramsView
               summary={summary}
+              programs={programs}
               onStartInput={(code) => {
                 setEditingVisit(null);
                 setInputProgram(code);
@@ -660,11 +822,21 @@ export default function App() {
               storageMode={storageMode}
               staff={staff}
               settings={settings}
+              programs={programs}
+              customMenus={customMenus}
+              customCriteria={customCriteria}
+              onProgramsChanged={setPrograms}
+              onMenusChanged={setCustomMenus}
+              onCriteriaChanged={setCustomCriteria}
               onRequestAuth={() => openLogin('admin')}
               onLogout={handleLogout}
               onRefreshAll={refreshAll}
               onNotify={(msg) => showToast(msg)}
             />
+          )}
+
+          {activeTab === 'custom_menu' && activeCustomMenu && (
+            <CustomMenuPageView menu={activeCustomMenu} />
           )}
         </main>
       </div>
@@ -681,6 +853,8 @@ export default function App() {
       <VisitDetailDrawer
         visit={selectedVisit}
         currentUser={currentUser}
+        programs={programs}
+        customCriteria={customCriteria}
         onClose={() => setSelectedVisit(null)}
         onVerifyToggle={handleVerifyToggle}
         onEdit={handleEditVisit}

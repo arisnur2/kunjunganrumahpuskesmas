@@ -120,9 +120,9 @@ export function LandingView({
                 Pelaporan Kunjungan Rumah Terpadu
               </h1>
               <p className="mt-4 text-sm sm:text-base text-[#43534F] leading-relaxed max-w-xl">
-                Portal internal pencatatan dan pemantauan 10 program kunjungan rumah di 19 desa
-                Kecamatan Kebonagung. Seluruh data pasien, statistik kunjungan, dan formulir entri
-                hanya dapat diakses setelah login.
+                Portal internal pencatatan dan pemantauan 10 program kunjungan rumah di 12 desa
+                wilayah kerja Puskesmas Kebonagung. Seluruh data pasien, statistik kunjungan, dan
+                formulir entri hanya dapat diakses setelah login.
               </p>
 
               <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -187,7 +187,7 @@ export function LandingView({
                     Portal Internal Petugas Kesehatan
                   </p>
                   <p className="mt-1 font-display text-lg font-semibold leading-snug">
-                    10 Program · 19 Desa Binaan
+                    10 Program · 12 Desa Binaan
                   </p>
                   <p className="mt-1 text-xs text-white/80">
                     Masuk sebagai Karyawan, Kader, atau Admin untuk mengakses sistem.
@@ -311,7 +311,7 @@ export function LandingView({
               <div>
                 <p className="text-xs font-medium text-[#0F766E]">Wilayah Kerja</p>
                 <h2 className="mt-1 font-display text-2xl font-semibold text-[#13201E] tracking-tight">
-                  19 Desa di Kecamatan Kebonagung
+                  12 Desa Wilayah Kerja Puskesmas Kebonagung
                 </h2>
                 <p className="mt-2 text-sm text-[#657570] leading-relaxed">
                   Seluruh pelaporan kunjungan rumah mencakup desa binaan berikut. Rincian capaian,

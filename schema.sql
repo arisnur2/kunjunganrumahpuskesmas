@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS visits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   visit_date TEXT NOT NULL,         -- Format: YYYY-MM-DD
   program_code TEXT NOT NULL,       -- kia, imunisasi, ilp, lansia, tb, p2, ptm, jiwa, kesling, surveylens
-  village TEXT NOT NULL,            -- 19 desa di Kec. Kebonagung, Pacitan
+  village TEXT NOT NULL,            -- 12 desa wilayah kerja Puskesmas Kebonagung, Pacitan
+  dusun TEXT DEFAULT '',
+  rt_rw TEXT DEFAULT '',
   dusun_rt_rw TEXT DEFAULT '',
   patient_name TEXT NOT NULL,
   nik TEXT DEFAULT '',
@@ -80,6 +82,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS visit_attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  visit_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('foto', 'dokumen')) DEFAULT 'foto',
+  original_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  data_base64 TEXT NOT NULL,
+  uploaded_by TEXT DEFAULT '',
+  uploaded_role TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date);
 CREATE INDEX IF NOT EXISTS idx_visits_program ON visits(program_code);
 CREATE INDEX IF NOT EXISTS idx_visits_village ON visits(village);
@@ -87,3 +102,4 @@ CREATE INDEX IF NOT EXISTS idx_visits_status ON visits(status);
 CREATE INDEX IF NOT EXISTS idx_visits_prog_date ON visits(program_code, visit_date);
 CREATE INDEX IF NOT EXISTS idx_targets_month ON program_targets(year_month);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_attachments_visit ON visit_attachments(visit_id);

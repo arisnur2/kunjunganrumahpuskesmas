@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { Download, Search, ChevronLeft, ChevronRight, Lock } from 'lucide-react';
 import {
   PROGRAMS,
-  PROGRAM_MAP,
   STATUS_META,
   VILLAGES,
+  buildProgramMap,
   formatDateId,
+  type ProgramDef,
   type VisitRecord,
 } from '../shared/constants';
 
@@ -14,6 +15,7 @@ interface VisitTableViewProps {
   total: number;
   loading: boolean;
   redacted: boolean;
+  programs?: ProgramDef[];
   filters: {
     program: string;
     village: string;
@@ -38,6 +40,7 @@ export function VisitTableView({
   total,
   loading,
   redacted,
+  programs = PROGRAMS,
   filters,
   onFiltersChange,
   onOpenDetail,
@@ -45,6 +48,7 @@ export function VisitTableView({
   onRequestAuth,
 }: VisitTableViewProps) {
   const [page, setPage] = useState(1);
+  const programMap = buildProgramMap(programs);
 
   const totalPages = Math.max(1, Math.ceil(visits.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -79,7 +83,7 @@ export function VisitTableView({
             className="px-3 py-2 text-xs bg-[#F6F8F7] border border-[#DDE4E0] rounded-lg text-[#13201E] cursor-pointer"
           >
             <option value="semua">Semua Program</option>
-            {PROGRAMS.map((p) => (
+            {programs.map((p) => (
               <option key={p.code} value={p.code}>
                 {p.name}
               </option>
@@ -92,7 +96,7 @@ export function VisitTableView({
             aria-label="Filter desa"
             className="px-3 py-2 text-xs bg-[#F6F8F7] border border-[#DDE4E0] rounded-lg text-[#13201E] cursor-pointer"
           >
-            <option value="semua">Semua Desa (19)</option>
+            <option value="semua">Semua Desa ({VILLAGES.length})</option>
             {VILLAGES.map((v) => (
               <option key={v} value={v}>
                 {v}
@@ -149,6 +153,8 @@ export function VisitTableView({
                 <th className="py-2.5 px-4 whitespace-nowrap">Program · Kategori</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Pasien / KK</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Desa</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Dusun</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">RT / RW</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Petugas</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Verifikasi</th>
                 <th className="py-2.5 px-4 whitespace-nowrap text-right">Status</th>
@@ -158,20 +164,20 @@ export function VisitTableView({
               {loading ? (
                 Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i} className="animate-pulse">
-                    <td colSpan={7} className="py-3.5 px-4">
+                    <td colSpan={9} className="py-3.5 px-4">
                       <div className="h-3.5 bg-[#EFF3F1] rounded w-full" />
                     </td>
                   </tr>
                 ))
               ) : pageItems.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-[#657570]">
+                  <td colSpan={9} className="py-12 text-center text-[#657570]">
                     Tidak ada data kunjungan yang sesuai filter saat ini.
                   </td>
                 </tr>
               ) : (
                 pageItems.map((v) => {
-                  const prog = PROGRAM_MAP[v.program_code];
+                  const prog = programMap[v.program_code];
                   const st = STATUS_META[v.status];
                   return (
                     <tr
@@ -194,13 +200,14 @@ export function VisitTableView({
                           {v.gender} {v.age != null ? `· ${v.age} th` : ''} {v.nik ? `· ${v.nik}` : ''}
                         </p>
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <p className="text-[#13201E]">{v.village}</p>
-                        {v.dusun_rt_rw && (
-                          <p className="text-[11px] text-[#657570] max-w-[160px] truncate">
-                            {v.dusun_rt_rw}
-                          </p>
-                        )}
+                      <td className="py-3 px-4 whitespace-nowrap text-[#13201E]">
+                        {v.village}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-[#43534F] max-w-[140px] truncate">
+                        {v.dusun || '-'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap font-mono text-[11px] text-[#43534F]">
+                        {v.rt_rw || '-'}
                       </td>
                       <td className="py-3 px-4 text-[#43534F] max-w-[180px] truncate">
                         {v.officer_name}

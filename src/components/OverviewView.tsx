@@ -26,12 +26,12 @@ import {
 } from 'lucide-react';
 import {
   PROGRAMS,
-  PROGRAM_MAP,
   STATUS_META,
+  buildProgramMap,
   formatDateId,
   formatYearMonthLabel,
   type MonthlySummaryResponse,
-  type ProgramCode,
+  type ProgramDef,
   type VisitRecord,
 } from '../shared/constants';
 
@@ -39,6 +39,7 @@ interface OverviewViewProps {
   summary: MonthlySummaryResponse | null;
   recentVisits: VisitRecord[];
   loading: boolean;
+  programs?: ProgramDef[];
   selectedProgram: string;
   onSelectProgram: (code: string) => void;
   onOpenVisitDetail: (visit: VisitRecord) => void;
@@ -49,12 +50,14 @@ export function OverviewView({
   summary,
   recentVisits,
   loading,
+  programs = PROGRAMS,
   selectedProgram,
   onSelectProgram,
   onOpenVisitDetail,
   onNavigateTab,
 }: OverviewViewProps) {
   const [chartType, setChartType] = useState<'area' | 'bar' | 'stacked'>('area');
+  const programMap = buildProgramMap(programs);
 
   if (loading && !summary) {
     return (
@@ -89,7 +92,7 @@ export function OverviewView({
         ? 100
         : 0;
   const activeProgDef =
-    selectedProgram !== 'semua' ? PROGRAM_MAP[selectedProgram as ProgramCode] : null;
+    selectedProgram !== 'semua' ? programMap[selectedProgram] : null;
   const chartColor = activeProgDef?.chartColor ?? '#0F766E';
   const topVillages = summary.villageSummary.filter((v) => v.total > 0).slice(0, 8);
   const followupAndReferral = summary.statusCounts.tindak_lanjut + summary.statusCounts.rujukan;
@@ -127,7 +130,7 @@ export function OverviewView({
               Pemantauan Kunjungan Rumah Terpadu
             </h2>
             <p className="mt-2 text-xs sm:text-sm text-[#D7ECE8] max-w-xl leading-relaxed">
-              Pantau realisasi 10 program layanan lapangan, grafik tren harian, sebaran 19 desa, dan laporan bulanan siap ekspor Excel.
+              Pantau realisasi 10 program layanan lapangan, grafik tren harian, sebaran 12 desa binaan, pemetaan wilayah, dan laporan bulanan siap ekspor Excel.
             </p>
           </div>
 
@@ -257,7 +260,7 @@ export function OverviewView({
                 Grafik Tren Kunjungan Harian
               </h2>
               <p className="text-xs text-[#657570] mt-0.5">
-                {activeProgDef ? activeProgDef.name : 'Gabungan 10 program kunjungan rumah'} ·{' '}
+                {activeProgDef ? activeProgDef.name : `Gabungan ${programs.length} program kunjungan rumah`} ·{' '}
                 {formatYearMonthLabel(summary.yearMonth)}
               </p>
             </div>
@@ -269,8 +272,8 @@ export function OverviewView({
                 aria-label="Filter program pada grafik tren"
                 className="px-3 py-1.5 text-xs font-medium bg-[#F3F6F5] border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 cursor-pointer"
               >
-                <option value="semua">Semua Program (10)</option>
-                {PROGRAMS.map((p) => (
+                <option value="semua">Semua Program ({programs.length})</option>
+                {programs.map((p) => (
                   <option key={p.code} value={p.code}>
                     {p.name}
                   </option>
@@ -717,7 +720,7 @@ export function OverviewView({
                 </tr>
               ) : (
                 recentVisits.slice(0, 8).map((v) => {
-                  const prog = PROGRAM_MAP[v.program_code];
+                  const prog = programMap[v.program_code];
                   const st = STATUS_META[v.status];
                   return (
                     <tr

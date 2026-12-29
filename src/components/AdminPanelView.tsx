@@ -13,13 +13,21 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import {
-  PROGRAMS,
   formatYearMonthLabel,
   type AuditLogEntry,
+  type CustomCriteriaGroup,
+  type CustomMenuItem,
   type ProgramCode,
+  type ProgramDef,
   type StaffMember,
 } from '../shared/constants';
 import { api, type AuthUser, type D1TemplatesResponse } from '../lib/api';
+import {
+  CriteriaManagerPanel,
+  MenuManagerPanel,
+  ProgramManagerPanel,
+} from './AdminConfigPanels';
+import { AdminAttachmentsPanel } from './AdminAttachmentsPanel';
 
 interface AdminPanelViewProps {
   yearMonth: string;
@@ -27,13 +35,19 @@ interface AdminPanelViewProps {
   storageMode: 'cloudflare-d1' | 'local-sqlite';
   staff: StaffMember[];
   settings: Record<string, string>;
+  programs: ProgramDef[];
+  customMenus: CustomMenuItem[];
+  customCriteria: CustomCriteriaGroup[];
+  onProgramsChanged: (programs: ProgramDef[]) => void;
+  onMenusChanged: (menus: CustomMenuItem[]) => void;
+  onCriteriaChanged: (items: CustomCriteriaGroup[]) => void;
   onRequestAuth: () => void;
   onLogout: () => void;
   onRefreshAll: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
-type AdminSubTab = 'targets' | 'staff' | 'settings' | 'audit' | 'd1';
+type AdminSubTab = 'targets' | 'attachments' | 'programs' | 'menus' | 'criteria' | 'staff' | 'settings' | 'audit' | 'd1';
 
 export function AdminPanelView({
   yearMonth,
@@ -41,6 +55,12 @@ export function AdminPanelView({
   storageMode,
   staff,
   settings,
+  programs,
+  customMenus,
+  customCriteria,
+  onProgramsChanged,
+  onMenusChanged,
+  onCriteriaChanged,
   onRequestAuth,
   onLogout,
   onRefreshAll,
@@ -267,6 +287,10 @@ export function AdminPanelView({
       <div className="flex items-center gap-1 p-1 bg-[#EFF3F1] rounded-lg overflow-x-auto w-fit max-w-full">
         {[
           { id: 'targets' as const, label: 'Target Bulanan' },
+          { id: 'attachments' as const, label: 'Foto & Dokumen' },
+          { id: 'programs' as const, label: 'Jenis Program' },
+          { id: 'menus' as const, label: 'Menu Lain' },
+          { id: 'criteria' as const, label: 'Kriteria Pilihan' },
           { id: 'staff' as const, label: 'Petugas & Kader' },
           { id: 'settings' as const, label: 'Kop Laporan' },
           { id: 'audit' as const, label: 'Log Aktivitas' },
@@ -275,7 +299,10 @@ export function AdminPanelView({
           <button
             key={t.id}
             type="button"
-            onClick={() => setSubTab(t.id)}
+            onClick={() => {
+              setError('');
+              setSubTab(t.id);
+            }}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === t.id
                 ? 'bg-white text-[#13201E] border border-[#DDE4E0]'
@@ -292,6 +319,46 @@ export function AdminPanelView({
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
+      )}
+
+      {subTab === 'attachments' && (
+        <AdminAttachmentsPanel
+          programs={programs}
+          onNotify={onNotify}
+          onError={setError}
+        />
+      )}
+
+      {subTab === 'programs' && (
+        <ProgramManagerPanel
+          programs={programs}
+          onProgramsChanged={(next) => {
+            onProgramsChanged(next);
+            onRefreshAll();
+          }}
+          onNotify={onNotify}
+          onError={setError}
+        />
+      )}
+
+      {subTab === 'menus' && (
+        <MenuManagerPanel
+          programs={programs}
+          customMenus={customMenus}
+          onMenusChanged={onMenusChanged}
+          onNotify={onNotify}
+          onError={setError}
+        />
+      )}
+
+      {subTab === 'criteria' && (
+        <CriteriaManagerPanel
+          programs={programs}
+          customCriteria={customCriteria}
+          onCriteriaChanged={onCriteriaChanged}
+          onNotify={onNotify}
+          onError={setError}
+        />
       )}
 
       {/* Target Bulanan */}
@@ -375,7 +442,7 @@ export function AdminPanelView({
                 className="px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg"
               >
                 <option value="semua">Semua Program</option>
-                {PROGRAMS.map((p) => (
+                {programs.map((p) => (
                   <option key={p.code} value={p.code}>
                     {p.name}
                   </option>

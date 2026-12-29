@@ -1,4 +1,4 @@
-export type ProgramCode =
+export type BuiltinProgramCode =
   | 'kia'
   | 'imunisasi'
   | 'ilp'
@@ -9,6 +9,8 @@ export type ProgramCode =
   | 'jiwa'
   | 'kesling'
   | 'surveylens';
+
+export type ProgramCode = string;
 
 export type VisitStatus = 'selesai' | 'tindak_lanjut' | 'rujukan';
 export type Gender = 'L' | 'P';
@@ -31,6 +33,47 @@ export interface ProgramDef {
   defaultTarget: number;
   categories: string[];
   extraFields: ProgramExtraField[];
+  isCustom?: boolean;
+  active?: boolean;
+}
+
+export type CustomMenuType = 'halaman' | 'tautan' | 'program_filter';
+export type CustomMenuIconKey =
+  | 'file'
+  | 'book'
+  | 'megaphone'
+  | 'link'
+  | 'clipboard'
+  | 'folder'
+  | 'activity'
+  | 'map';
+
+export interface CustomMenuItem {
+  id: string;
+  label: string;
+  icon: CustomMenuIconKey;
+  menu_type: CustomMenuType;
+  target: string; // URL https://..., atau program_code untuk program_filter
+  content: string; // Konten halaman panduan/informasi untuk menu_type === 'halaman'
+  allowed_roles: string; // 'admin,petugas' | 'admin,petugas,kader' | 'admin'
+  sort_order: number;
+  active: boolean;
+}
+
+export interface CustomCriteriaGroup {
+  key: string;
+  label: string;
+  scope: string; // 'semua' atau kode program tertentu
+  options: string[];
+  required?: boolean;
+  active: boolean;
+}
+
+export interface AppConfigPayload {
+  programs: ProgramDef[];
+  customMenus: CustomMenuItem[];
+  customCriteria: CustomCriteriaGroup[];
+  settings: Record<string, string>;
 }
 
 export const PROGRAMS: ProgramDef[] = [
@@ -114,12 +157,12 @@ export const PROGRAMS: ProgramDef[] = [
     name: 'Kunjungan P2',
     shortName: 'P2',
     cluster: 'Klaster 4 · P2P',
-    description: 'Penyelidikan epidemiologi penyakit menular (DBD, Diare, Kusta, Rabies, Malaria) dan pemberantasan sarang nyamuk.',
+    description: 'Penyelidikan epidemiologi penyakit menular (DBD, Diare, Kusta, Rabies, Malaria, Leptospirosis, TB, Pneumonia, Campak) dan pemberantasan sarang nyamuk.',
     chartColor: '#EA580C',
     defaultTarget: 32,
-    categories: ['PE DBD / Chikungunya', 'PSN 3M Plus', 'Kasus Diare / Tifoid', 'Pemantauan Kusta', 'Kasus GHPR / Rabies'],
+    categories: ['PE DBD / Chikungunya', 'PSN 3M Plus', 'Kasus Diare / Tifoid', 'Pemantauan Kusta', 'Kasus GHPR / Rabies', 'PE Leptospirosis', 'TB', 'Pneumonia', 'Pneumonia Balita', 'Campak'],
     extraFields: [
-      { key: 'jenis_penyakit', label: 'Jenis Kasus P2', type: 'select', options: ['DBD', 'Chikungunya', 'Diare', 'Kusta', 'Rabies / GHPR', 'ISPA / Pneumonia', 'Lainnya'] },
+      { key: 'jenis_penyakit', label: 'Jenis Kasus P2', type: 'select', options: ['DBD', 'Chikungunya', 'Diare', 'Kusta', 'Rabies / GHPR', 'Leptospirosis', 'TB', 'Pneumonia', 'Pneumonia Balita', 'Campak', 'Lainnya'] },
       { key: 'status_jentik', label: 'Pemeriksaan Jentik', type: 'select', options: ['Bebas Jentik', 'Ada Jentik (ABJ <95%)', 'Tidak Diperiksa'] },
       { key: 'tindakan_lingkungan', label: 'Tindakan Lingkungan', type: 'select', options: ['Abatisasi / Larvasida', 'PSN Serentak', 'Edukasi Oralit/CTPS', 'Usulan Fogging', 'Observasi Hewan'] },
     ],
@@ -196,28 +239,49 @@ export const PROGRAM_MAP: Record<ProgramCode, ProgramDef> = PROGRAMS.reduce(
 
 export const PROGRAM_CODES: ProgramCode[] = PROGRAMS.map((p) => p.code);
 
-// 19 Desa di wilayah kerja Kecamatan Kebonagung, Kabupaten Pacitan, Jawa Timur
+// 12 Desa wilayah kerja UPT Puskesmas Kebonagung, Kecamatan Kebonagung, Kabupaten Pacitan, Jawa Timur
 export const VILLAGES: string[] = [
-  'Banjarjo',
-  'Gawang',
-  'Gembuk',
-  'Kalipelus',
-  'Karanganyar',
-  'Karangnongko',
-  'Katipugal',
-  'Kebonagung',
-  'Ketepung',
-  'Ketrowonojoyo',
-  'Klesem',
-  'Mantren',
   'Plumbungan',
-  'Punjung',
-  'Purwoasri',
-  'Sanggrahan',
+  'Karangnongko',
+  'Karanganyar',
+  'Kalipelus',
+  'Katipugal',
+  'Klesem',
   'Sidomulyo',
-  'Wonogondo',
-  'Worawari',
+  'Mantren',
+  'Gawang',
+  'Kebonagung',
+  'Banjarjo',
+  'Purwoasri',
 ];
+
+export interface GeoPoint {
+  lat: number;
+  lng: number;
+}
+
+export const PUSKESMAS_CENTER = {
+  name: 'UPT Puskesmas Kebonagung',
+  address: 'Jl. Raya Kebonagung No. 5, Dsn. Krajan / Bolo, Kebonagung, Pacitan 63561',
+  lat: -8.220974,
+  lng: 111.1581,
+};
+
+// Koordinat wilayah 12 desa binaan Puskesmas Kebonagung (sumber: OSM / Kemendikdasmen / Wikipedia / Maptons)
+export const VILLAGE_COORDS: Record<string, GeoPoint> = {
+  Plumbungan: { lat: -8.236507, lng: 111.127607 },
+  Karangnongko: { lat: -8.236531, lng: 111.138915 },
+  Karanganyar: { lat: -8.22978, lng: 111.1633 },
+  Kalipelus: { lat: -8.247928, lng: 111.149211 },
+  Katipugal: { lat: -8.245795, lng: 111.157809 },
+  Klesem: { lat: -8.2476, lng: 111.1745 },
+  Sidomulyo: { lat: -8.2519, lng: 111.19407 },
+  Mantren: { lat: -8.229, lng: 111.195 },
+  Gawang: { lat: -8.191583, lng: 111.183389 },
+  Kebonagung: { lat: -8.22047, lng: 111.157938 },
+  Banjarjo: { lat: -8.2123, lng: 111.156 },
+  Purwoasri: { lat: -8.214309, lng: 111.14976 },
+};
 
 export const STATUS_META: Record<VisitStatus, { label: string; color: string; bg: string }> = {
   selesai: { label: 'Selesai', color: '#15803D', bg: '#ECF7F0' },
@@ -230,6 +294,8 @@ export interface VisitRecord {
   visit_date: string;
   program_code: ProgramCode;
   village: string;
+  dusun: string;
+  rt_rw: string;
   dusun_rt_rw: string;
   patient_name: string;
   nik: string;
@@ -396,4 +462,309 @@ export function sanitizeExcelCell(val: unknown): string | number {
     return `'${str}`;
   }
   return str;
+}
+
+export function splitLegacyDusunRtRw(raw: string | undefined | null): { dusun: string; rt_rw: string } {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return { dusun: '', rt_rw: '' };
+
+  // Format seperti "Dusun 2 · RT 03/RW 01" atau "Dusun Krajan · RT 02 / RW 01"
+  const sepMatch = clean.split(/\s*[·|,;]\s*/);
+  if (sepMatch.length >= 2) {
+    return {
+      dusun: sepMatch[0].trim(),
+      rt_rw: sepMatch.slice(1).join(' ').trim(),
+    };
+  }
+
+  // Format seperti "Krajan RT 02 / RW 01" atau "Bolo RT 01/RW 02"
+  const rtIdx = clean.search(/\bRT\b/i);
+  if (rtIdx > 0) {
+    return {
+      dusun: clean.slice(0, rtIdx).trim(),
+      rt_rw: clean.slice(rtIdx).trim(),
+    };
+  }
+  if (rtIdx === 0) {
+    return { dusun: '', rt_rw: clean };
+  }
+  return { dusun: clean, rt_rw: '' };
+}
+
+export function combineDusunRtRw(dusun: string | undefined | null, rtRw: string | undefined | null): string {
+  const d = String(dusun ?? '').trim();
+  const r = String(rtRw ?? '').trim();
+  if (d && r) return `${d} · ${r}`;
+  return d || r || '';
+}
+
+export function slugifyKey(raw: string): string {
+  return String(raw ?? '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+}
+
+export function isSafeExternalUrl(raw: string | undefined | null): boolean {
+  const s = String(raw ?? '').trim();
+  if (!s) return false;
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function safeParseJsonArray<T>(raw: string | undefined | null): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function mergePrograms(customOrOverrides: ProgramDef[] | undefined | null): ProgramDef[] {
+  const list = Array.isArray(customOrOverrides) ? customOrOverrides : [];
+  const byCode = new Map<string, ProgramDef>();
+  for (const item of list) {
+    if (item && typeof item.code === 'string' && item.code.trim()) {
+      byCode.set(item.code.trim().toLowerCase(), item);
+    }
+  }
+
+  const builtinCodes = new Set(PROGRAMS.map((p) => p.code));
+  const merged: ProgramDef[] = PROGRAMS.map((base) => {
+    const ov = byCode.get(base.code);
+    if (!ov) return { ...base, isCustom: false, active: true };
+    const categories =
+      Array.isArray(ov.categories) && ov.categories.length > 0
+        ? ov.categories.map((c) => String(c).trim()).filter(Boolean)
+        : base.categories;
+    const extraFields =
+      Array.isArray(ov.extraFields) && ov.extraFields.length > 0
+        ? ov.extraFields
+        : base.extraFields;
+    return {
+      ...base,
+      name: String(ov.name || base.name).trim(),
+      shortName: String(ov.shortName || base.shortName).trim(),
+      cluster: String(ov.cluster || base.cluster).trim(),
+      description: String(ov.description || base.description).trim(),
+      chartColor: String(ov.chartColor || base.chartColor).trim() || base.chartColor,
+      defaultTarget:
+        Number.isFinite(Number(ov.defaultTarget)) && Number(ov.defaultTarget) >= 0
+          ? Math.round(Number(ov.defaultTarget))
+          : base.defaultTarget,
+      categories,
+      extraFields,
+      isCustom: false,
+      active: ov.active !== false,
+    };
+  });
+
+  for (const item of list) {
+    const code = String(item?.code || '').trim().toLowerCase();
+    if (!code || builtinCodes.has(code)) continue;
+    const categories = Array.isArray(item.categories)
+      ? item.categories.map((c) => String(c).trim()).filter(Boolean)
+      : [];
+    merged.push({
+      code,
+      name: String(item.name || code).trim(),
+      shortName: String(item.shortName || item.name || code).trim().slice(0, 24),
+      cluster: String(item.cluster || 'Program Tambahan').trim(),
+      description: String(item.description || '').trim(),
+      chartColor: /^#[0-9a-fA-F]{6}$/.test(String(item.chartColor || ''))
+        ? String(item.chartColor)
+        : '#0F766E',
+      defaultTarget:
+        Number.isFinite(Number(item.defaultTarget)) && Number(item.defaultTarget) >= 0
+          ? Math.round(Number(item.defaultTarget))
+          : 20,
+      categories: categories.length > 0 ? categories : ['Kunjungan Rutin'],
+      extraFields: Array.isArray(item.extraFields) ? item.extraFields : [],
+      isCustom: true,
+      active: item.active !== false,
+    });
+  }
+
+  return merged;
+}
+
+export function buildProgramMap(programs: ProgramDef[]): Record<string, ProgramDef> {
+  return programs.reduce(
+    (acc, item) => {
+      acc[item.code] = item;
+      return acc;
+    },
+    {} as Record<string, ProgramDef>
+  );
+}
+
+export function menuAllowedForRole(menu: CustomMenuItem, role: string | undefined | null): boolean {
+  if (!menu.active || !role) return false;
+  if (role === 'admin') return true;
+  const roles = String(menu.allowed_roles || '')
+    .split(',')
+    .map((r) => r.trim().toLowerCase())
+    .filter(Boolean);
+  return roles.includes(role.toLowerCase()) || roles.includes('semua');
+}
+
+export function getCriteriaForProgram(
+  criteria: CustomCriteriaGroup[] | undefined | null,
+  programCode: string
+): CustomCriteriaGroup[] {
+  if (!Array.isArray(criteria)) return [];
+  return criteria.filter(
+    (g) =>
+      g &&
+      g.active !== false &&
+      Array.isArray(g.options) &&
+      g.options.length > 0 &&
+      (g.scope === 'semua' || !g.scope || g.scope === programCode)
+  );
+}
+
+export type StbmPillarKey = 'sbs' | 'ctps' | 'pamm_rt' | 'ps_rt' | 'plc_rt';
+
+export interface StbmPillarDef {
+  key: StbmPillarKey;
+  number: number;
+  shortLabel: string;
+  label: string;
+  description: string;
+  color: string;
+}
+
+export const STBM_PILLARS: StbmPillarDef[] = [
+  {
+    key: 'sbs',
+    number: 1,
+    shortLabel: 'SBS',
+    label: 'Stop buang air besar sembarangan (SBS)',
+    description: 'Rumah tangga memiliki dan menggunakan jamban sehat serta tidak BABS.',
+    color: '#0F766E',
+  },
+  {
+    key: 'ctps',
+    number: 2,
+    shortLabel: 'CTPS',
+    label: 'Cuci tangan pakai sabun (CTPS)',
+    description: 'Tersedia sarana cuci tangan dengan air mengalir dan sabun di waktu penting.',
+    color: '#0284C7',
+  },
+  {
+    key: 'pamm_rt',
+    number: 3,
+    shortLabel: 'PAMM-RT',
+    label: 'Pengelolaan air minum dan makanan rumah tangga',
+    description: 'Air minum diolah/terlindung dan makanan disimpan higienis serta tertutup.',
+    color: '#4F46E5',
+  },
+  {
+    key: 'ps_rt',
+    number: 4,
+    shortLabel: 'PS-RT',
+    label: 'Pengelolaan sampah rumah tangga',
+    description: 'Sampah dipilah/ditampung tertutup dan tidak dibuang atau dibakar sembarangan.',
+    color: '#B45309',
+  },
+  {
+    key: 'plc_rt',
+    number: 5,
+    shortLabel: 'PLC-RT',
+    label: 'Pengelolaan limbah cair rumah tangga',
+    description: 'Saluran pembuangan air limbah (SPAL) tertutup/resapan tanpa genangan.',
+    color: '#15803D',
+  },
+];
+
+const STBM_VALID_KEYS = new Set<StbmPillarKey>(STBM_PILLARS.map((p) => p.key));
+
+export function parseStbmPillars(extra: Record<string, string> | undefined | null): StbmPillarKey[] {
+  if (!extra) return [];
+  const raw = String(extra.stbm_pillars || '').trim();
+  if (!raw) return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(/[,;|]/)
+        .map((s) => s.trim().toLowerCase() as StbmPillarKey)
+        .filter((k) => STBM_VALID_KEYS.has(k))
+    )
+  );
+}
+
+export function buildStbmExtraFields(keys: StbmPillarKey[]): Record<string, string> {
+  const unique = STBM_PILLARS.filter((p) => keys.includes(p.key)).map((p) => p.key);
+  if (unique.length === 0) {
+    return {
+      stbm_pillars: '',
+      stbm_kriteria: '',
+      stbm_jumlah: '',
+    };
+  }
+  const shortText = STBM_PILLARS.filter((p) => unique.includes(p.key))
+    .map((p) => p.shortLabel)
+    .join(', ');
+  return {
+    stbm_pillars: unique.join(','),
+    stbm_kriteria: unique.length === STBM_PILLARS.length ? `Semua 5 Pilar (${shortText})` : shortText,
+    stbm_jumlah: `${unique.length}/${STBM_PILLARS.length}`,
+  };
+}
+
+export function isStbmVisit(visit: { program_code: string; category?: string; extra_json?: string }): boolean {
+  if (String(visit.category || '').toLowerCase().includes('stbm')) return true;
+  if (String(visit.extra_json || '').includes('stbm_pillars')) {
+    const extra = safeParseExtra(visit.extra_json);
+    if (parseStbmPillars(extra).length > 0) return true;
+  }
+  return false;
+}
+
+export type AttachmentKind = 'foto' | 'dokumen';
+
+export interface VisitAttachmentMeta {
+  id: number;
+  visit_id: number;
+  kind: AttachmentKind;
+  original_name: string;
+  mime_type: string;
+  size_bytes: number;
+  uploaded_by: string;
+  uploaded_role: string;
+  created_at: string;
+  visit_date?: string;
+  program_code?: string;
+  village?: string;
+  dusun?: string;
+  rt_rw?: string;
+  patient_name?: string;
+  category?: string;
+  officer_name?: string;
+}
+
+export const MAX_ATTACHMENT_BYTES = 1_200_000; // 1.2 MB per file (aman untuk batas baris Cloudflare D1)
+export const MAX_ATTACHMENTS_PER_KIND = 5;
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function isPreviewableImageMime(mime: string): boolean {
+  return mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
+}
+
+export function isPreviewablePdfMime(mime: string): boolean {
+  return mime === 'application/pdf';
 }

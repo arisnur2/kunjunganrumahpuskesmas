@@ -1,7 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import initSqlJs, { type Database as SqlJsDatabase } from 'sql.js';
-import { PROGRAMS, VILLAGES, type ProgramCode, type VisitStatus } from '../src/shared/constants.ts';
+import {
+  PROGRAMS,
+  VILLAGES,
+  combineDusunRtRw,
+  splitLegacyDusunRtRw,
+  type ProgramCode,
+  type VisitStatus,
+} from '../src/shared/constants.ts';
 import { getEnvAdminEmail, getEnvKaderUsername, getEnvPjUsername, hashPassword } from './auth.ts';
 
 export type StorageMode = 'cloudflare-d1' | 'local-sqlite';
@@ -82,7 +89,56 @@ class DatabaseClient {
       this.persistLocal();
     }
 
+    await this.migrateVisitsColumns();
     await this.seedIfEmpty();
+  }
+
+  private async migrateVisitsColumns(): Promise<void> {
+    try {
+      const info = await this.queryInternal<{ name: string }>(`PRAGMA table_info(visits)`);
+      const cols = new Set(info.results.map((r) => String(r.name)));
+      if (cols.size === 0) return;
+
+      let altered = false;
+      if (!cols.has('dusun')) {
+        await this.executeInternal(`ALTER TABLE visits ADD COLUMN dusun TEXT DEFAULT ''`);
+        altered = true;
+      }
+      if (!cols.has('rt_rw')) {
+        await this.executeInternal(`ALTER TABLE visits ADD COLUMN rt_rw TEXT DEFAULT ''`);
+        altered = true;
+      }
+
+      if (altered || cols.has('dusun_rt_rw')) {
+        const legacy = await this.queryInternal<{ id: number; dusun_rt_rw: string }>(
+          `SELECT id, dusun_rt_rw FROM visits WHERE (dusun IS NULL OR dusun = '') AND (rt_rw IS NULL OR rt_rw = '') AND dusun_rt_rw IS NOT NULL AND dusun_rt_rw != ''`
+        );
+        for (const row of legacy.results) {
+          const parsed = splitLegacyDusunRtRw(row.dusun_rt_rw);
+          if (parsed.dusun || parsed.rt_rw) {
+            await this.executeInternal(
+              `UPDATE visits SET dusun = ?, rt_rw = ? WHERE id = ?`,
+              [parsed.dusun, parsed.rt_rw, row.id]
+            );
+          }
+        }
+      }
+      await this.executeInternal(`CREATE TABLE IF NOT EXISTS visit_attachments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        visit_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('foto', 'dokumen')) DEFAULT 'foto',
+        original_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        data_base64 TEXT NOT NULL,
+        uploaded_by TEXT DEFAULT '',
+        uploaded_role TEXT DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`);
+      await this.executeInternal(`CREATE INDEX IF NOT EXISTS idx_attachments_visit ON visit_attachments(visit_id)`);
+    } catch (err) {
+      console.error('Visits column migration warning:', err instanceof Error ? err.message : String(err));
+    }
   }
 
   private persistLocal(): void {
@@ -558,16 +614,20 @@ class DatabaseClient {
       const actionTaken = actionsByProgram[prog.code][status === 'rujukan' ? 2 : status === 'tindak_lanjut' ? 1 : 0];
       const officerName = officerList[(progIdx + villageIdx) % officerList.length];
 
+      const dusunVal = `Dusun ${dusunNo}`;
+      const rtRwVal = `RT ${rt}/RW ${rw}`;
       await this.executeInternal(
         `INSERT INTO visits (
-          visit_date, program_code, village, dusun_rt_rw, patient_name, nik, gender, age, phone,
+          visit_date, program_code, village, dusun, rt_rw, dusun_rt_rw, patient_name, nik, gender, age, phone,
           officer_name, category, findings, action_taken, status, verified, verified_by, verified_at, extra_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           visitDate,
           prog.code,
           village,
-          `Dusun ${dusunNo} · RT ${rt}/RW ${rw}`,
+          dusunVal,
+          rtRwVal,
+          combineDusunRtRw(dusunVal, rtRwVal),
           patientName,
           nik,
           gender,

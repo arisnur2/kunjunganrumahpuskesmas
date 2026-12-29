@@ -2,23 +2,39 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, AlertCircle, Lock } from 'lucide-react';
 import {
   PROGRAMS,
-  PROGRAM_MAP,
   VILLAGES,
+  buildProgramMap,
+  buildStbmExtraFields,
+  combineDusunRtRw,
+  getCriteriaForProgram,
   getTodayIso,
+  parseStbmPillars,
   safeParseExtra,
+  splitLegacyDusunRtRw,
+  type CustomCriteriaGroup,
   type Gender,
   type ProgramCode,
+  type ProgramDef,
   type StaffMember,
+  type StbmPillarKey,
   type VisitRecord,
   type VisitStatus,
 } from '../shared/constants';
 import { api, type AuthUser, type VisitPayload } from '../lib/api';
+import { StbmPillarsSelector } from './StbmPillarsSelector';
+import {
+  AttachmentUploadField,
+  uploadPendingAttachments,
+  type PendingAttachment,
+} from './AttachmentUploadField';
 
 interface VisitFormViewProps {
   initialProgram?: ProgramCode;
   editingVisit?: VisitRecord | null;
   staff: StaffMember[];
   currentUser: AuthUser | null;
+  programs?: ProgramDef[];
+  customCriteria?: CustomCriteriaGroup[];
   onRequestAuth: (mode?: 'karyawan' | 'admin') => void;
   onSaved: (message: string) => void;
   onCancelEdit?: () => void;
@@ -29,16 +45,27 @@ export function VisitFormView({
   editingVisit,
   staff,
   currentUser,
+  programs = PROGRAMS,
+  customCriteria = [],
   onRequestAuth,
   onSaved,
   onCancelEdit,
 }: VisitFormViewProps) {
+  const activePrograms = programs.filter((p) => p.active !== false);
+  const programMap = buildProgramMap(programs);
+  const fallbackProg = activePrograms[0] ?? PROGRAMS[0];
   const [programCode, setProgramCode] = useState<ProgramCode>(
-    editingVisit?.program_code ?? initialProgram
+    editingVisit?.program_code ?? (programMap[initialProgram] ? initialProgram : fallbackProg.code)
   );
   const [visitDate, setVisitDate] = useState(editingVisit?.visit_date ?? getTodayIso());
+  const initialSplit = editingVisit
+    ? editingVisit.dusun || editingVisit.rt_rw
+      ? { dusun: editingVisit.dusun || '', rt_rw: editingVisit.rt_rw || '' }
+      : splitLegacyDusunRtRw(editingVisit.dusun_rt_rw)
+    : { dusun: '', rt_rw: '' };
   const [village, setVillage] = useState(editingVisit?.village ?? VILLAGES[0]);
-  const [dusunRtRw, setDusunRtRw] = useState(editingVisit?.dusun_rt_rw ?? '');
+  const [dusun, setDusun] = useState(initialSplit.dusun);
+  const [rtRw, setRtRw] = useState(initialSplit.rt_rw);
   const [patientName, setPatientName] = useState(editingVisit?.patient_name ?? '');
   const [nik, setNik] = useState(editingVisit?.nik ?? '');
   const [gender, setGender] = useState<Gender>(editingVisit?.gender ?? 'P');
@@ -48,7 +75,7 @@ export function VisitFormView({
     editingVisit?.officer_name ?? staff[0]?.name ?? ''
   );
   const [category, setCategory] = useState(
-    editingVisit?.category ?? PROGRAM_MAP[initialProgram].categories[0]
+    editingVisit?.category ?? (programMap[initialProgram] ?? fallbackProg).categories[0] ?? 'Kunjungan Rutin'
   );
   const [findings, setFindings] = useState(editingVisit?.findings ?? '');
   const [actionTaken, setActionTaken] = useState(editingVisit?.action_taken ?? '');
@@ -56,6 +83,10 @@ export function VisitFormView({
   const [extra, setExtra] = useState<Record<string, string>>(
     editingVisit ? safeParseExtra(editingVisit.extra_json) : {}
   );
+  const [stbmPillars, setStbmPillars] = useState<StbmPillarKey[]>(
+    editingVisit ? parseStbmPillars(safeParseExtra(editingVisit.extra_json)) : []
+  );
+  const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -65,7 +96,12 @@ export function VisitFormView({
       setProgramCode(editingVisit.program_code);
       setVisitDate(editingVisit.visit_date);
       setVillage(editingVisit.village);
-      setDusunRtRw(editingVisit.dusun_rt_rw || '');
+      const split =
+        editingVisit.dusun || editingVisit.rt_rw
+          ? { dusun: editingVisit.dusun || '', rt_rw: editingVisit.rt_rw || '' }
+          : splitLegacyDusunRtRw(editingVisit.dusun_rt_rw);
+      setDusun(split.dusun);
+      setRtRw(split.rt_rw);
       setPatientName(editingVisit.patient_name);
       setNik(editingVisit.nik || '');
       setGender(editingVisit.gender);
@@ -76,20 +112,30 @@ export function VisitFormView({
       setFindings(editingVisit.findings || '');
       setActionTaken(editingVisit.action_taken || '');
       setStatus(editingVisit.status);
-      setExtra(safeParseExtra(editingVisit.extra_json));
+      const parsedExtra = safeParseExtra(editingVisit.extra_json);
+      setExtra(parsedExtra);
+      setStbmPillars(parseStbmPillars(parsedExtra));
     } else {
-      setProgramCode(initialProgram);
-      setCategory(PROGRAM_MAP[initialProgram].categories[0]);
+      const targetDef = programMap[initialProgram] ?? fallbackProg;
+      setProgramCode(targetDef.code);
+      setCategory(targetDef.categories[0] ?? 'Kunjungan Rutin');
       setExtra({});
+      setStbmPillars([]);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingVisit, initialProgram]);
 
-  const activeDef = PROGRAM_MAP[programCode];
+  const activeDef = programMap[programCode] ?? fallbackProg;
+  const applicableCriteria = getCriteriaForProgram(customCriteria, activeDef.code);
+  const showStbmSelector =
+    activeDef.code === 'kesling' || category.toLowerCase().includes('stbm');
 
   const handleProgramSwitch = (code: ProgramCode) => {
+    const def = programMap[code] ?? fallbackProg;
     setProgramCode(code);
-    setCategory(PROGRAM_MAP[code].categories[0]);
+    setCategory(def.categories[0] ?? 'Kunjungan Rutin');
     setExtra({});
+    setStbmPillars([]);
     setSuccessMsg('');
     setError('');
   };
@@ -104,11 +150,17 @@ export function VisitFormView({
       return;
     }
 
+    const mergedExtra: Record<string, string> = showStbmSelector
+      ? { ...extra, ...buildStbmExtraFields(stbmPillars) }
+      : { ...extra };
+
     const payload: VisitPayload = {
       visit_date: visitDate,
       program_code: programCode,
       village,
-      dusun_rt_rw: dusunRtRw.trim(),
+      dusun: dusun.trim(),
+      rt_rw: rtRw.trim(),
+      dusun_rt_rw: combineDusunRtRw(dusun, rtRw),
       patient_name: patientName.trim(),
       nik: nik.trim(),
       gender,
@@ -119,26 +171,46 @@ export function VisitFormView({
       findings: findings.trim(),
       action_taken: actionTaken.trim(),
       status,
-      extra,
+      extra: mergedExtra,
     };
 
     setSubmitting(true);
     try {
       if (editingVisit) {
         await api.updateVisit(editingVisit.id, payload);
-        onSaved(`Laporan ${activeDef.name} untuk ${payload.patient_name} berhasil diperbarui.`);
+        let attachNote = '';
+        if (pendingFiles.length > 0) {
+          const up = await uploadPendingAttachments(editingVisit.id, pendingFiles);
+          if (up.uploaded > 0) attachNote = ` (${up.uploaded} lampiran ditambahkan)`;
+          if (up.failed.length > 0) {
+            setError(`Sebagian lampiran gagal diunggah: ${up.failed.join(', ')}`);
+          }
+          setPendingFiles([]);
+        }
+        onSaved(`Laporan ${activeDef.name} untuk ${payload.patient_name} berhasil diperbarui${attachNote}.`);
       } else {
-        await api.createVisit(payload);
+        const res = await api.createVisit(payload);
+        let attachNote = '';
+        if (res.item?.id && pendingFiles.length > 0) {
+          const up = await uploadPendingAttachments(res.item.id, pendingFiles);
+          if (up.uploaded > 0) attachNote = ` beserta ${up.uploaded} lampiran`;
+          if (up.failed.length > 0) {
+            setError(`Kunjungan tersimpan, namun sebagian lampiran gagal diunggah: ${up.failed.join(', ')}`);
+          }
+        }
         setPatientName('');
         setNik('');
         setAge('');
         setPhone('');
-        setDusunRtRw('');
+        setDusun('');
+        setRtRw('');
         setFindings('');
         setActionTaken('');
         setExtra({});
-        setSuccessMsg(`Laporan ${activeDef.name} untuk ${payload.patient_name} telah tersimpan.`);
-        onSaved(`Laporan ${activeDef.name} untuk ${payload.patient_name} berhasil disimpan.`);
+        setStbmPillars([]);
+        setPendingFiles([]);
+        setSuccessMsg(`Laporan ${activeDef.name} untuk ${payload.patient_name} telah tersimpan${attachNote}.`);
+        onSaved(`Laporan ${activeDef.name} untuk ${payload.patient_name} berhasil disimpan${attachNote}.`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menyimpan laporan kunjungan.');
@@ -206,7 +278,7 @@ export function VisitFormView({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-          {PROGRAMS.map((prog) => {
+          {activePrograms.map((prog) => {
             const active = prog.code === programCode;
             return (
               <button
@@ -284,13 +356,26 @@ export function VisitFormView({
 
             <div>
               <label className="block text-xs font-medium text-[#43534F] mb-1.5">
-                Dusun / RT / RW
+                Dusun
               </label>
               <input
                 type="text"
-                value={dusunRtRw}
-                onChange={(e) => setDusunRtRw(e.target.value)}
-                placeholder="Contoh: Dusun Krajan · RT 02/RW 01"
+                value={dusun}
+                onChange={(e) => setDusun(e.target.value)}
+                placeholder="Contoh: Krajan"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                RT / RW
+              </label>
+              <input
+                type="text"
+                value={rtRw}
+                onChange={(e) => setRtRw(e.target.value)}
+                placeholder="Contoh: RT 02/RW 01"
                 className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
               />
             </div>
@@ -441,7 +526,35 @@ export function VisitFormView({
                 )}
               </div>
             ))}
+            {applicableCriteria.map((crit) => (
+              <div key={`crit_${crit.key}`}>
+                <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                  {crit.label}
+                </label>
+                <select
+                  value={extra[crit.key] ?? ''}
+                  onChange={(e) => setExtra((prev) => ({ ...prev, [crit.key]: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                >
+                  <option value="">-- Pilih --</option>
+                  {crit.options.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
           </div>
+          {showStbmSelector && (
+            <div className="mt-4">
+              <StbmPillarsSelector
+                selected={stbmPillars}
+                onChange={setStbmPillars}
+                compact
+              />
+            </div>
+          )}
         </div>
 
         {/* Findings & Actions */}
@@ -507,6 +620,15 @@ export function VisitFormView({
               ))}
             </div>
           </div>
+        </div>
+
+        {/* Upload Foto & Dokumen */}
+        <div className="pt-5 border-t border-[#EFF3F1]">
+          <AttachmentUploadField
+            items={pendingFiles}
+            onChange={setPendingFiles}
+            title="5. Upload Foto & Dokumen Kunjungan"
+          />
         </div>
 
         <div className="pt-4 border-t border-[#EFF3F1] flex items-center justify-end gap-3">

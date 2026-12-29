@@ -2,15 +2,17 @@ import { useState } from 'react';
 import { Download, Printer } from 'lucide-react';
 import {
   PROGRAMS,
-  PROGRAM_MAP,
+  buildProgramMap,
   formatYearMonthLabel,
   type MonthlySummaryResponse,
+  type ProgramDef,
 } from '../shared/constants';
 
 interface MonthlyRecapViewProps {
   summary: MonthlySummaryResponse | null;
   settings: Record<string, string>;
   loading: boolean;
+  programs?: ProgramDef[];
   onExportExcel: () => void;
 }
 
@@ -20,9 +22,11 @@ export function MonthlyRecapView({
   summary,
   settings,
   loading,
+  programs = PROGRAMS,
   onExportExcel,
 }: MonthlyRecapViewProps) {
   const [mode, setMode] = useState<RecapMode>('program');
+  const programMap = buildProgramMap(programs);
 
   if (loading && !summary) {
     return (
@@ -139,7 +143,7 @@ export function MonthlyRecapView({
                   <tr key={p.code} className="hover:bg-[#F6F8F7]">
                     <td className="py-2.5 px-3 text-[#657570] tabular-nums">{idx + 1}</td>
                     <td className="py-2.5 px-3 font-medium text-[#13201E] whitespace-nowrap">{p.name}</td>
-                    <td className="py-2.5 px-3 text-[#657570] whitespace-nowrap">{PROGRAM_MAP[p.code].cluster}</td>
+                    <td className="py-2.5 px-3 text-[#657570] whitespace-nowrap">{programMap[p.code]?.cluster ?? 'Program Tambahan'}</td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#43534F]">{p.target}</td>
                     <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-[#13201E]">{p.count}</td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
@@ -184,7 +188,7 @@ export function MonthlyRecapView({
               <thead>
                 <tr className="bg-[#F6F8F7] border-y border-[#DDE4E0] text-[11px] font-medium text-[#657570]">
                   <th className="py-2.5 px-3 sticky left-0 bg-[#F6F8F7]">Desa</th>
-                  {PROGRAMS.map((p) => (
+                  {programs.map((p) => (
                     <th key={p.code} className="py-2.5 px-2 text-right whitespace-nowrap">
                       {p.shortName}
                     </th>
@@ -198,7 +202,7 @@ export function MonthlyRecapView({
                     <td className="py-2 px-3 font-medium text-[#13201E] whitespace-nowrap sticky left-0 bg-white">
                       {v.village}
                     </td>
-                    {PROGRAMS.map((p) => {
+                    {programs.map((p) => {
                       const val = v.byProgram[p.code] ?? 0;
                       return (
                         <td
@@ -220,7 +224,7 @@ export function MonthlyRecapView({
               <tfoot>
                 <tr className="bg-[#F6F8F7] border-t border-[#DDE4E0] text-xs font-semibold">
                   <td className="py-2.5 px-3 sticky left-0 bg-[#F6F8F7]">Total</td>
-                  {PROGRAMS.map((p) => {
+                  {programs.map((p) => {
                     const tot = summary.programSummary.find((ps) => ps.code === p.code)?.count ?? 0;
                     return (
                       <td key={p.code} className="py-2.5 px-2 text-right font-mono tabular-nums">
@@ -252,7 +256,7 @@ export function MonthlyRecapView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFF3F1] text-[11px]">
-                {PROGRAMS.map((p) => {
+                {programs.map((p) => {
                   const rowTotal = summary.programSummary.find((ps) => ps.code === p.code)?.count ?? 0;
                   return (
                     <tr key={p.code} className="hover:bg-[#F6F8F7]">
