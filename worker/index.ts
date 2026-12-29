@@ -53,13 +53,13 @@ interface SessionPayload {
 }
 
 const DEFAULT_ADMIN_SEED = {
-  hash: 'pbkdf2$100000$5ecdf8d938d32e4573e3c914321658b703ea6c8e24819f86ac71eaa9f97fda6f',
-  salt: 'af2d0a290aeb90af74b8e828b9339ee0',
+  hash: 'pbkdf2$50000$7e37e31e6abb8d5cc00ac4c9fde07ab4c1f909f8348eed303307fc468f791e6c',
+  salt: '8e34ccb59f017ea7fb56efa804148ac2',
 };
 
 const DEFAULT_PJ_SEED = {
-  hash: 'pbkdf2$100000$78f0d8d164352612322cbaf3ec244fe76e6ee561ad393b4301a0ff143422f6f9',
-  salt: '26ed65bf36ea1920c8d025bebecbab2f',
+  hash: 'pbkdf2$50000$88214a4cc6820186f330b52a1552a31536d133c8152261ca49c1a2be1dc40839',
+  salt: '2150b97f7e59cd209ddc2fbdbbfa9e4f',
 };
 
 const SCHEMA_STATEMENTS: string[] = [
@@ -156,83 +156,91 @@ async function ensureSchemaAndSeed(env: WorkerEnv): Promise<void> {
         }
       }
 
-      // Seed akun default (ter-hash PBKDF2-SHA256 + salt acak) hanya jika belum ada
+      // Seed akun default & pengaturan instansi dalam satu batch agar hemat waktu & CPU Worker
       const adminEmail = (env.ADMIN_EMAIL?.trim() || 'kebonagung.tu@gmail.com').toLowerCase();
       const adminHash = env.ADMIN_PASSWORD?.trim()
         ? await hashPassword(env.ADMIN_PASSWORD.trim())
         : DEFAULT_ADMIN_SEED;
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
-           VALUES (?, 'Admin Puskesmas Kebonagung', 'admin', 'Admin Tata Usaha Puskesmas', ?, ?)`
-        )
-        .bind(adminEmail, adminHash.hash, adminHash.salt)
-        .run();
-
       const pjUser = (env.PJPROGRAM_USER?.trim() || 'pjprogram').toLowerCase();
       const pjHash = env.PJPROGRAM_PASSWORD?.trim()
         ? await hashPassword(env.PJPROGRAM_PASSWORD.trim())
         : DEFAULT_PJ_SEED;
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
-           VALUES (?, 'Pemegang Program', 'petugas', 'Pemegang Program', ?, ?)`
-        )
-        .bind(pjUser, pjHash.hash, pjHash.salt)
-        .run();
 
-      // Seed pengaturan instansi default jika belum ada
-      const defaultSettings: Array<[string, string]> = [
-        ['puskesmas_name', 'UPT Puskesmas Kebonagung'],
-        ['kepala_puskesmas', 'dr. H. Slamet Widodo'],
-        ['nip_kepala', '19760512 200501 1 009'],
-        ['alamat', 'Jl. Raya Pacitan–Lorok Km. 12, Kebonagung, Pacitan, Jawa Timur 63561'],
+      const coreSeeds: D1PreparedStatement[] = [
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
+             VALUES (?, 'Admin Puskesmas Kebonagung', 'admin', 'Admin Tata Usaha Puskesmas', ?, ?)`
+          )
+          .bind(adminEmail, adminHash.hash, adminHash.salt),
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
+             VALUES (?, 'Pemegang Program', 'petugas', 'Pemegang Program', ?, ?)`
+          )
+          .bind(pjUser, pjHash.hash, pjHash.salt),
+        db.prepare(`INSERT OR IGNORE INTO app_settings (key, value) VALUES ('puskesmas_name', 'UPT Puskesmas Kebonagung')`),
+        db.prepare(`INSERT OR IGNORE INTO app_settings (key, value) VALUES ('kepala_puskesmas', 'dr. H. Slamet Widodo')`),
+        db.prepare(`INSERT OR IGNORE INTO app_settings (key, value) VALUES ('nip_kepala', '19760512 200501 1 009')`),
+        db.prepare(
+          `INSERT OR IGNORE INTO app_settings (key, value) VALUES ('alamat', 'Jl. Raya Pacitan–Lorok Km. 12, Kebonagung, Pacitan, Jawa Timur 63561')`
+        ),
       ];
-      for (const [k, v] of defaultSettings) {
-        await db
-          .prepare(`INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)`)
-          .bind(k, v)
-          .run();
+      if (typeof db.batch === 'function') {
+        await db.batch(coreSeeds);
+      } else {
+        for (const s of coreSeeds) await s.run();
       }
 
-      // Seed direktori petugas jika masih kosong
-      const staffCount = await db.prepare(`SELECT COUNT(*) as cnt FROM staff_directory`).first<{ cnt: number }>();
-      if (Number(staffCount?.cnt ?? 0) === 0) {
-        const initialStaff = [
-          ['Bd. Siti Rahmawati, S.Tr.Keb', '19860412 201001 2 014', 'Bidan Koordinator', 'kia', 'Kebonagung, Banjarjo, Gawang', '0812-3450-1001'],
-          ['Ns. Hendra Wijaya, S.Kep', '19890821 201503 1 008', 'Perawat Perkesmas & ILP', 'ilp', 'Ketepung, Klesem, Mantren', '0812-3450-1002'],
-          ['dr. Anisa Kusumawati', '19910305 201902 2 003', 'Dokter Penanggung Jawab PTM', 'ptm', 'Semua Desa', '0812-3450-1003'],
-          ['Agus Prasetyo, A.Md.Kep', '19841117 200902 1 005', 'Koordinator TB & P2P', 'tb', 'Kalipelus, Karanganyar, Plumbungan', '0812-3450-1004'],
-          ['Rina Marlina, A.Md.KL', '19900628 201403 2 011', 'Sanitarian / Kesling', 'kesling', 'Purwoasri, Punjung, Sanggrahan', '0812-3450-1005'],
-          ['Dwi Santoso, S.KM', '19870214 201101 1 006', 'Epidemiolog / Surveylens', 'surveylens', 'Sidomulyo, Wonogondo, Worawari', '0812-3450-1006'],
-          ['Bd. Endah Purnamasari, A.Md.Keb', '19920910 201704 2 009', 'Pengelola Imunisasi', 'imunisasi', 'Gembuk, Karangnongko, Katipugal', '0812-3450-1007'],
-          ['Ns. Bambang Sutrisno, S.Kep', '19850519 201001 1 012', 'Pengelola Lansia & Keswa', 'jiwa', 'Ketrowonojoyo, Kebonagung', '0812-3450-1008'],
-        ];
-        for (const s of initialStaff) {
-          await db
-            .prepare(
-              `INSERT INTO staff_directory (name, nip, role_title, program_focus, village_area, phone)
-               VALUES (?, ?, ?, ?, ?, ?)`
-            )
-            .bind(...s)
-            .run();
+      // Seed direktori petugas & target default secara aman (tidak menghalangi login jika terjadi error)
+      try {
+        const staffCount = await db.prepare(`SELECT COUNT(*) as cnt FROM staff_directory`).first<{ cnt: number }>();
+        if (Number(staffCount?.cnt ?? 0) === 0) {
+          const initialStaff = [
+            ['Bd. Siti Rahmawati, S.Tr.Keb', '19860412 201001 2 014', 'Bidan Koordinator', 'kia', 'Kebonagung, Banjarjo, Gawang', '0812-3450-1001'],
+            ['Ns. Hendra Wijaya, S.Kep', '19890821 201503 1 008', 'Perawat Perkesmas & ILP', 'ilp', 'Ketepung, Klesem, Mantren', '0812-3450-1002'],
+            ['dr. Anisa Kusumawati', '19910305 201902 2 003', 'Dokter Penanggung Jawab PTM', 'ptm', 'Semua Desa', '0812-3450-1003'],
+            ['Agus Prasetyo, A.Md.Kep', '19841117 200902 1 005', 'Koordinator TB & P2P', 'tb', 'Kalipelus, Karanganyar, Plumbungan', '0812-3450-1004'],
+            ['Rina Marlina, A.Md.KL', '19900628 201403 2 011', 'Sanitarian / Kesling', 'kesling', 'Purwoasri, Punjung, Sanggrahan', '0812-3450-1005'],
+            ['Dwi Santoso, S.KM', '19870214 201101 1 006', 'Epidemiolog / Surveylens', 'surveylens', 'Sidomulyo, Wonogondo, Worawari', '0812-3450-1006'],
+            ['Bd. Endah Purnamasari, A.Md.Keb', '19920910 201704 2 009', 'Pengelola Imunisasi', 'imunisasi', 'Gembuk, Karangnongko, Katipugal', '0812-3450-1007'],
+            ['Ns. Bambang Sutrisno, S.Kep', '19850519 201001 1 012', 'Pengelola Lansia & Keswa', 'jiwa', 'Ketrowonojoyo, Kebonagung', '0812-3450-1008'],
+          ];
+          const staffStmts = initialStaff.map((s) =>
+            db
+              .prepare(
+                `INSERT INTO staff_directory (name, nip, role_title, program_focus, village_area, phone)
+                 VALUES (?, ?, ?, ?, ?, ?)`
+              )
+              .bind(...s)
+          );
+          if (typeof db.batch === 'function') {
+            await db.batch(staffStmts);
+          } else {
+            for (const st of staffStmts) await st.run();
+          }
         }
-      }
 
-      // Seed target bulan berjalan jika belum ada
-      const now = new Date();
-      const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      const targetCount = await db
-        .prepare(`SELECT COUNT(*) as cnt FROM program_targets WHERE year_month = ?`)
-        .bind(curYm)
-        .first<{ cnt: number }>();
-      if (Number(targetCount?.cnt ?? 0) === 0) {
-        for (const prog of PROGRAMS) {
-          await db
-            .prepare(`INSERT OR IGNORE INTO program_targets (program_code, year_month, target_count) VALUES (?, ?, ?)`)
-            .bind(prog.code, curYm, prog.defaultTarget)
-            .run();
+        const now = new Date();
+        const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const targetCount = await db
+          .prepare(`SELECT COUNT(*) as cnt FROM program_targets WHERE year_month = ?`)
+          .bind(curYm)
+          .first<{ cnt: number }>();
+        if (Number(targetCount?.cnt ?? 0) === 0) {
+          const targetStmts = PROGRAMS.map((prog) =>
+            db
+              .prepare(`INSERT OR IGNORE INTO program_targets (program_code, year_month, target_count) VALUES (?, ?, ?)`)
+              .bind(prog.code, curYm, prog.defaultTarget)
+          );
+          if (typeof db.batch === 'function') {
+            await db.batch(targetStmts);
+          } else {
+            for (const st of targetStmts) await st.run();
+          }
         }
+      } catch (seedErr) {
+        console.error('Optional seed warning:', seedErr instanceof Error ? seedErr.message : String(seedErr));
       }
     })().catch((err) => {
       schemaInitPromise = null;
@@ -268,7 +276,7 @@ async function getSessionSecret(env: WorkerEnv): Promise<string> {
 
 async function hashPassword(password: string, existingSalt?: string): Promise<{ hash: string; salt: string }> {
   const salt = existingSalt ?? crypto.randomBytes(16).toString('hex');
-  const iters = 100000;
+  const iters = 50000;
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
@@ -276,17 +284,26 @@ async function hashPassword(password: string, existingSalt?: string): Promise<{ 
     key,
     256
   );
-  const hex = Buffer.from(bits).toString('hex');
+  const hex = Array.from(new Uint8Array(bits))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
   return { hash: `pbkdf2$${iters}$${hex}`, salt };
+}
+
+function timingSafeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
 }
 
 async function verifyPasswordHash(password: string, expectedHash: string, salt: string): Promise<boolean> {
   if (!password || !expectedHash || !salt) return false;
   if (expectedHash.startsWith('pbkdf2$')) {
     const parts = expectedHash.split('$');
-    const iters = Number(parts[1] || 100000);
+    const iters = Math.min(Math.max(Number(parts[1] || 50000), 1000), 100000);
     const hex = parts[2] || '';
-    if (!Number.isFinite(iters) || iters < 1000 || !hex) return false;
+    if (!hex || hex.length % 2 !== 0) return false;
     const enc = new TextEncoder();
     const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
     const bits = await crypto.subtle.deriveBits(
@@ -294,17 +311,24 @@ async function verifyPasswordHash(password: string, expectedHash: string, salt: 
       key,
       hex.length * 4
     );
-    const derived = Buffer.from(bits);
-    const expected = Buffer.from(hex, 'hex');
-    if (derived.length !== expected.length) return false;
-    return crypto.timingSafeEqual(derived, expected);
+    const derived = new Uint8Array(bits);
+    const expected = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < expected.length; i++) {
+      expected[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return timingSafeBytesEqual(derived, expected);
   }
 
   // Fallback kompatibilitas hash scrypt lama (hasil ekspor dari server lokal Node.js)
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expected = Buffer.from(expectedHash, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch (err) {
+    console.error('Legacy scrypt verify error:', err instanceof Error ? err.message : String(err));
+    return false;
+  }
 }
 
 function verifyPlainSecret(input: string, envSecret: string | undefined): boolean {
@@ -529,7 +553,7 @@ export default {
         }
 
         const user = await env.DB.prepare(
-          `SELECT id, email, name, role, password_hash, password_salt, active FROM users WHERE email = ?`
+          `SELECT id, email, name, role, password_hash, password_salt, active FROM users WHERE LOWER(TRIM(email)) = ?`
         )
           .bind(email)
           .first<{

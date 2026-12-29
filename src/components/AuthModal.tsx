@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X, ShieldCheck, UserRound, AlertCircle } from 'lucide-react';
+import { X, ShieldCheck, UserRound, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { api, setAuthToken, type AuthUser } from '../lib/api';
 
 export type LoginPortalMode = 'karyawan' | 'admin';
@@ -26,6 +26,7 @@ export function AuthModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -222,6 +223,9 @@ export function AuthModal({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
                 placeholder={
                   isAdminPortal ? 'Contoh: kebonagung.tu@gmail.com' : 'Contoh: pjprogram'
@@ -233,16 +237,26 @@ export function AuthModal({
               <label className="block text-xs font-medium text-[#43534F] mb-1.5">
                 Password {needsSetup ? '(minimal 8 karakter)' : ''}
               </label>
-              <input
-                type="password"
-                required
-                minLength={needsSetup ? 8 : 1}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete={needsSetup ? 'new-password' : 'current-password'}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
-                placeholder="Masukkan password"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={needsSetup ? 8 : 1}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                  className="w-full pl-3 pr-10 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                  placeholder="Masukkan password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((s) => !s)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#657570] hover:text-[#13201E] cursor-pointer"
+                  aria-label={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             {needsSetup && (
