@@ -26,6 +26,7 @@ interface D1PreparedStatement {
 
 interface D1Database {
   prepare(query: string): D1PreparedStatement;
+  batch?<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<Array<{ results: T[] }>>;
 }
 
 interface Fetcher {
@@ -51,25 +52,255 @@ interface SessionPayload {
   exp: number;
 }
 
-let ephemeralFallbackSecret: string | null = null;
+const DEFAULT_ADMIN_SEED = {
+  hash: 'pbkdf2$100000$5ecdf8d938d32e4573e3c914321658b703ea6c8e24819f86ac71eaa9f97fda6f',
+  salt: 'af2d0a290aeb90af74b8e828b9339ee0',
+};
 
-function getSessionSecret(env: WorkerEnv): string {
+const DEFAULT_PJ_SEED = {
+  hash: 'pbkdf2$100000$78f0d8d164352612322cbaf3ec244fe76e6ee561ad393b4301a0ff143422f6f9',
+  salt: '26ed65bf36ea1920c8d025bebecbab2f',
+};
+
+const SCHEMA_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'petugas')) DEFAULT 'petugas',
+    nip TEXT DEFAULT '',
+    jabatan TEXT DEFAULT '',
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS staff_directory (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    nip TEXT DEFAULT '',
+    role_title TEXT NOT NULL,
+    program_focus TEXT NOT NULL DEFAULT 'semua',
+    village_area TEXT NOT NULL DEFAULT 'Semua Desa',
+    phone TEXT DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS program_targets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    program_code TEXT NOT NULL,
+    year_month TEXT NOT NULL,
+    target_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(program_code, year_month)
+  )`,
+  `CREATE TABLE IF NOT EXISTS visits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    visit_date TEXT NOT NULL,
+    program_code TEXT NOT NULL,
+    village TEXT NOT NULL,
+    dusun_rt_rw TEXT DEFAULT '',
+    patient_name TEXT NOT NULL,
+    nik TEXT DEFAULT '',
+    gender TEXT NOT NULL CHECK (gender IN ('L', 'P')) DEFAULT 'P',
+    age INTEGER,
+    phone TEXT DEFAULT '',
+    officer_name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    findings TEXT NOT NULL DEFAULT '',
+    action_taken TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('selesai', 'tindak_lanjut', 'rujukan')) DEFAULT 'selesai',
+    verified INTEGER NOT NULL DEFAULT 0,
+    verified_by TEXT DEFAULT '',
+    verified_at TEXT,
+    extra_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_email TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT DEFAULT '',
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date)`,
+  `CREATE INDEX IF NOT EXISTS idx_visits_program ON visits(program_code)`,
+  `CREATE INDEX IF NOT EXISTS idx_visits_village ON visits(village)`,
+  `CREATE INDEX IF NOT EXISTS idx_visits_status ON visits(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_visits_prog_date ON visits(program_code, visit_date)`,
+  `CREATE INDEX IF NOT EXISTS idx_targets_month ON program_targets(year_month)`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at)`,
+];
+
+let schemaInitPromise: Promise<void> | null = null;
+let cachedDbSessionSecret: string | null = null;
+
+async function ensureSchemaAndSeed(env: WorkerEnv): Promise<void> {
+  if (!schemaInitPromise) {
+    schemaInitPromise = (async () => {
+      const db = env.DB;
+      if (typeof db.batch === 'function') {
+        await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
+      } else {
+        for (const sql of SCHEMA_STATEMENTS) {
+          await db.prepare(sql).run();
+        }
+      }
+
+      // Seed akun default (ter-hash PBKDF2-SHA256 + salt acak) hanya jika belum ada
+      const adminEmail = (env.ADMIN_EMAIL?.trim() || 'kebonagung.tu@gmail.com').toLowerCase();
+      const adminHash = env.ADMIN_PASSWORD?.trim()
+        ? await hashPassword(env.ADMIN_PASSWORD.trim())
+        : DEFAULT_ADMIN_SEED;
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
+           VALUES (?, 'Admin Puskesmas Kebonagung', 'admin', 'Admin Tata Usaha Puskesmas', ?, ?)`
+        )
+        .bind(adminEmail, adminHash.hash, adminHash.salt)
+        .run();
+
+      const pjUser = (env.PJPROGRAM_USER?.trim() || 'pjprogram').toLowerCase();
+      const pjHash = env.PJPROGRAM_PASSWORD?.trim()
+        ? await hashPassword(env.PJPROGRAM_PASSWORD.trim())
+        : DEFAULT_PJ_SEED;
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO users (email, name, role, jabatan, password_hash, password_salt)
+           VALUES (?, 'Pemegang Program', 'petugas', 'Pemegang Program', ?, ?)`
+        )
+        .bind(pjUser, pjHash.hash, pjHash.salt)
+        .run();
+
+      // Seed pengaturan instansi default jika belum ada
+      const defaultSettings: Array<[string, string]> = [
+        ['puskesmas_name', 'UPT Puskesmas Kebonagung'],
+        ['kepala_puskesmas', 'dr. H. Slamet Widodo'],
+        ['nip_kepala', '19760512 200501 1 009'],
+        ['alamat', 'Jl. Raya Pacitan–Lorok Km. 12, Kebonagung, Pacitan, Jawa Timur 63561'],
+      ];
+      for (const [k, v] of defaultSettings) {
+        await db
+          .prepare(`INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)`)
+          .bind(k, v)
+          .run();
+      }
+
+      // Seed direktori petugas jika masih kosong
+      const staffCount = await db.prepare(`SELECT COUNT(*) as cnt FROM staff_directory`).first<{ cnt: number }>();
+      if (Number(staffCount?.cnt ?? 0) === 0) {
+        const initialStaff = [
+          ['Bd. Siti Rahmawati, S.Tr.Keb', '19860412 201001 2 014', 'Bidan Koordinator', 'kia', 'Kebonagung, Banjarjo, Gawang', '0812-3450-1001'],
+          ['Ns. Hendra Wijaya, S.Kep', '19890821 201503 1 008', 'Perawat Perkesmas & ILP', 'ilp', 'Ketepung, Klesem, Mantren', '0812-3450-1002'],
+          ['dr. Anisa Kusumawati', '19910305 201902 2 003', 'Dokter Penanggung Jawab PTM', 'ptm', 'Semua Desa', '0812-3450-1003'],
+          ['Agus Prasetyo, A.Md.Kep', '19841117 200902 1 005', 'Koordinator TB & P2P', 'tb', 'Kalipelus, Karanganyar, Plumbungan', '0812-3450-1004'],
+          ['Rina Marlina, A.Md.KL', '19900628 201403 2 011', 'Sanitarian / Kesling', 'kesling', 'Purwoasri, Punjung, Sanggrahan', '0812-3450-1005'],
+          ['Dwi Santoso, S.KM', '19870214 201101 1 006', 'Epidemiolog / Surveylens', 'surveylens', 'Sidomulyo, Wonogondo, Worawari', '0812-3450-1006'],
+          ['Bd. Endah Purnamasari, A.Md.Keb', '19920910 201704 2 009', 'Pengelola Imunisasi', 'imunisasi', 'Gembuk, Karangnongko, Katipugal', '0812-3450-1007'],
+          ['Ns. Bambang Sutrisno, S.Kep', '19850519 201001 1 012', 'Pengelola Lansia & Keswa', 'jiwa', 'Ketrowonojoyo, Kebonagung', '0812-3450-1008'],
+        ];
+        for (const s of initialStaff) {
+          await db
+            .prepare(
+              `INSERT INTO staff_directory (name, nip, role_title, program_focus, village_area, phone)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            )
+            .bind(...s)
+            .run();
+        }
+      }
+
+      // Seed target bulan berjalan jika belum ada
+      const now = new Date();
+      const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const targetCount = await db
+        .prepare(`SELECT COUNT(*) as cnt FROM program_targets WHERE year_month = ?`)
+        .bind(curYm)
+        .first<{ cnt: number }>();
+      if (Number(targetCount?.cnt ?? 0) === 0) {
+        for (const prog of PROGRAMS) {
+          await db
+            .prepare(`INSERT OR IGNORE INTO program_targets (program_code, year_month, target_count) VALUES (?, ?, ?)`)
+            .bind(prog.code, curYm, prog.defaultTarget)
+            .run();
+        }
+      }
+    })().catch((err) => {
+      schemaInitPromise = null;
+      throw err;
+    });
+  }
+  await schemaInitPromise;
+}
+
+async function getSessionSecret(env: WorkerEnv): Promise<string> {
   const s = env.SESSION_SECRET?.trim();
   if (s && s.length >= 16) return s;
-  if (!ephemeralFallbackSecret) {
-    ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
+  if (cachedDbSessionSecret) return cachedDbSessionSecret;
+
+  const existing = await env.DB.prepare(`SELECT value FROM app_settings WHERE key = '_session_secret'`).first<{
+    value: string;
+  }>();
+  if (existing?.value && existing.value.length >= 32) {
+    cachedDbSessionSecret = existing.value;
+    return existing.value;
   }
-  return ephemeralFallbackSecret;
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  await env.DB.prepare(`INSERT OR IGNORE INTO app_settings (key, value) VALUES ('_session_secret', ?)`)
+    .bind(generated)
+    .run();
+  const saved = await env.DB.prepare(`SELECT value FROM app_settings WHERE key = '_session_secret'`).first<{
+    value: string;
+  }>();
+  cachedDbSessionSecret = saved?.value || generated;
+  return cachedDbSessionSecret;
 }
 
-function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
+async function hashPassword(password: string, existingSalt?: string): Promise<{ hash: string; salt: string }> {
   const salt = existingSalt ?? crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return { hash, salt };
+  const iters = 100000;
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: enc.encode(salt), iterations: iters, hash: 'SHA-256' },
+    key,
+    256
+  );
+  const hex = Buffer.from(bits).toString('hex');
+  return { hash: `pbkdf2$${iters}$${hex}`, salt };
 }
 
-function verifyScryptPassword(password: string, expectedHash: string, salt: string): boolean {
+async function verifyPasswordHash(password: string, expectedHash: string, salt: string): Promise<boolean> {
   if (!password || !expectedHash || !salt) return false;
+  if (expectedHash.startsWith('pbkdf2$')) {
+    const parts = expectedHash.split('$');
+    const iters = Number(parts[1] || 100000);
+    const hex = parts[2] || '';
+    if (!Number.isFinite(iters) || iters < 1000 || !hex) return false;
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: enc.encode(salt), iterations: iters, hash: 'SHA-256' },
+      key,
+      hex.length * 4
+    );
+    const derived = Buffer.from(bits);
+    const expected = Buffer.from(hex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+
+  // Fallback kompatibilitas hash scrypt lama (hasil ekspor dari server lokal Node.js)
   const derived = crypto.scryptSync(password, salt, 64);
   const expected = Buffer.from(expectedHash, 'hex');
   if (derived.length !== expected.length) return false;
@@ -85,20 +316,22 @@ function verifyPlainSecret(input: string, envSecret: string | undefined): boolea
   return crypto.timingSafeEqual(a, b);
 }
 
-function createToken(payload: Omit<SessionPayload, 'exp'>, env: WorkerEnv): string {
+async function createToken(payload: Omit<SessionPayload, 'exp'>, env: WorkerEnv): Promise<string> {
   const full: SessionPayload = { ...payload, exp: Date.now() + 1000 * 60 * 60 * 12 };
   const body = Buffer.from(JSON.stringify(full)).toString('base64url');
-  const sig = crypto.createHmac('sha256', getSessionSecret(env)).update(body).digest('base64url');
+  const secret = await getSessionSecret(env);
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
-function verifyToken(authHeader: string | null, env: WorkerEnv): SessionPayload | null {
+async function verifyToken(authHeader: string | null, env: WorkerEnv): Promise<SessionPayload | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [body, sig] = parts;
-  const expected = crypto.createHmac('sha256', getSessionSecret(env)).update(body).digest('base64url');
+  const secret = await getSessionSecret(env);
+  const expected = crypto.createHmac('sha256', secret).update(body).digest('base64url');
   const a = Buffer.from(sig, 'utf8');
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -199,7 +432,8 @@ export default {
     }
 
     try {
-      const authUser = verifyToken(request.headers.get('Authorization'), env);
+      await ensureSchemaAndSeed(env);
+      const authUser = await verifyToken(request.headers.get('Authorization'), env);
 
       // Auth status
       if (pathname === '/api/auth/status' && method === 'GET') {
@@ -230,7 +464,7 @@ export default {
         if (name.length < 2 || !email.includes('@') || password.length < 8) {
           return json({ error: 'Nama, email, dan password minimal 8 karakter wajib diisi.' }, 400);
         }
-        const { hash, salt } = hashPassword(password);
+        const { hash, salt } = await hashPassword(password);
         const res = await env.DB.prepare(
           `INSERT INTO users (email, name, role, jabatan, password_hash, password_salt) VALUES (?, ?, 'admin', 'Administrator Puskesmas', ?, ?)`
         )
@@ -242,7 +476,7 @@ export default {
           name,
           role: 'admin' as const,
         };
-        return json({ token: createToken(sessionPayload, env), user: { email, name, role: 'admin' } }, 201);
+        return json({ token: await createToken(sessionPayload, env), user: { email, name, role: 'admin' } }, 201);
       }
 
       // Login Admin & Pemegang Program / Karyawan
@@ -283,7 +517,7 @@ export default {
           const mismatch = wrongPortal('admin');
           if (mismatch) return mismatch;
           const payload = { userId: 0, email: envAdminEmail, name: 'Admin Puskesmas Kebonagung', role: 'admin' as const };
-          return json({ token: createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
+          return json({ token: await createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
         }
 
         const envPj = (env.PJPROGRAM_USER?.trim() || 'pjprogram').toLowerCase();
@@ -291,7 +525,7 @@ export default {
           const mismatch = wrongPortal('petugas');
           if (mismatch) return mismatch;
           const payload = { userId: 0, email: envPj, name: 'Pemegang Program', role: 'petugas' as const };
-          return json({ token: createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
+          return json({ token: await createToken(payload, env), user: { email: payload.email, name: payload.name, role: payload.role } });
         }
 
         const user = await env.DB.prepare(
@@ -308,7 +542,7 @@ export default {
             active: number;
           }>();
 
-        if (!user || !user.active || !verifyScryptPassword(password, user.password_hash, user.password_salt)) {
+        if (!user || !user.active || !(await verifyPasswordHash(password, user.password_hash, user.password_salt))) {
           return json({ error: 'Email/username atau password tidak sesuai.' }, 401);
         }
         const mismatch = wrongPortal(user.role);
@@ -316,7 +550,7 @@ export default {
 
         const payload = { userId: Number(user.id), email: user.email, name: user.name, role: user.role };
         await logAudit(env.DB, { ...payload, exp: Date.now() }, 'LOGIN', 'auth', user.id, `Pengguna masuk (${user.role})`);
-        return json({ token: createToken(payload, env), user: { email: user.email, name: user.name, role: user.role } });
+        return json({ token: await createToken(payload, env), user: { email: user.email, name: user.name, role: user.role } });
       }
 
       // Summary
@@ -706,7 +940,9 @@ export default {
 
       // Settings
       if (pathname === '/api/settings' && method === 'GET') {
-        const rows = await env.DB.prepare(`SELECT key, value FROM app_settings`).all<{ key: string; value: string }>();
+        const rows = await env.DB.prepare(
+          `SELECT key, value FROM app_settings WHERE key NOT LIKE '\\_%' ESCAPE '\\'`
+        ).all<{ key: string; value: string }>();
         const settings: Record<string, string> = {
           puskesmas_name: 'UPT Puskesmas Kebonagung',
           kepala_puskesmas: 'dr. H. Slamet Widodo',
@@ -769,7 +1005,17 @@ export default {
 
       return json({ error: 'Endpoint API tidak ditemukan.' }, 404);
     } catch (err) {
-      console.error('Worker API error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Worker API error:', msg);
+      if (/no such table/i.test(msg)) {
+        return json(
+          {
+            error:
+              'Tabel database Cloudflare D1 belum siap. Pastikan binding DB mengarah ke database kunjuganrumahpkm lalu deploy ulang Worker.',
+          },
+          500
+        );
+      }
       return json({ error: 'Terjadi kesalahan pada server Cloudflare Worker.' }, 500);
     }
   },
