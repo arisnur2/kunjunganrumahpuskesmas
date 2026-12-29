@@ -3,6 +3,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   Crosshair,
+  ExternalLink,
   Layers,
   MapPin,
   RotateCcw,
@@ -129,6 +130,18 @@ function escapeHtml(raw: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function buildGoogleMapsPlaceUrl(lat: number, lng: number): string {
+  const safeLat = Number(lat).toFixed(6);
+  const safeLng = Number(lng).toFixed(6);
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${safeLat},${safeLng}`)}`;
+}
+
+function buildGoogleMapsRouteUrl(destLat: number, destLng: number): string {
+  const origin = `${PUSKESMAS_CENTER.lat.toFixed(6)},${PUSKESMAS_CENTER.lng.toFixed(6)}`;
+  const dest = `${Number(destLat).toFixed(6)},${Number(destLng).toFixed(6)}`;
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&travelmode=driving`;
 }
 
 function classifyDisease(v: VisitRecord): string {
@@ -549,6 +562,10 @@ export function MappingView({
             ${jentikSummaryHtml}
             <div style="margin-bottom:3px;"><strong>Dusun (${vs.dusunSet.size}):</strong> ${escapeHtml(dusunList)}</div>
             <div style="font-size:10px;color:#657570;margin-top:6px;">Koordinat: ${coord.lat.toFixed(5)}, ${coord.lng.toFixed(5)}</div>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <a href="${escapeHtml(buildGoogleMapsPlaceUrl(coord.lat, coord.lng))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#F3F6F5;border:1px solid #DDE4E0;color:#0D2926;font-size:11px;font-weight:600;text-decoration:none;">Google Maps</a>
+              <a href="${escapeHtml(buildGoogleMapsRouteUrl(coord.lat, coord.lng))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">Rute PKM</a>
+            </div>
           </div>
         `;
         circle.bindPopup(popupHtml);
@@ -614,6 +631,10 @@ export function MappingView({
           <div><strong>Status:</strong> <span style="font-weight:600;color:${escapeHtml(STATUS_META[e.visit.status]?.color ?? '#13201E')};">${escapeHtml(statusLabel)}</span></div>
           ${e.visit.findings ? `<div style="margin-top:6px;padding:6px 8px;background:#F3F6F5;border-radius:6px;font-size:11px;color:#43534F;">${escapeHtml(e.visit.findings.slice(0, 120))}</div>` : ''}
           <button type="button" data-open-detail="1" style="margin-top:8px;width:100%;padding:6px 10px;border:none;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;cursor:pointer;">Buka Detail Kunjungan</button>
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <a href="${escapeHtml(buildGoogleMapsPlaceUrl(coord[0], coord[1]))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#F3F6F5;border:1px solid #DDE4E0;color:#0D2926;font-size:11px;font-weight:600;text-decoration:none;">Google Maps</a>
+            <a href="${escapeHtml(buildGoogleMapsRouteUrl(coord[0], coord[1]))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#E6F4F1;border:1px solid #99D5C9;color:#0F766E;font-size:11px;font-weight:600;text-decoration:none;">Rute PKM</a>
+          </div>
         `;
         const btn = popupEl.querySelector('[data-open-detail="1"]');
         if (btn) {
@@ -650,6 +671,7 @@ export function MappingView({
           <div style="font-size:11px;color:#43534F;margin-top:3px;">${escapeHtml(PUSKESMAS_CENTER.address)}</div>
           <div style="margin-top:6px;font-size:11px;color:#0F766E;font-weight:600;">Pusat Koordinasi 12 Desa Binaan</div>
           <div style="font-size:10px;color:#657570;margin-top:4px;">Koordinat: ${PUSKESMAS_CENTER.lat.toFixed(6)}, ${PUSKESMAS_CENTER.lng.toFixed(6)}</div>
+          <a href="${escapeHtml(buildGoogleMapsPlaceUrl(PUSKESMAS_CENTER.lat, PUSKESMAS_CENTER.lng))}" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px;text-align:center;padding:6px 10px;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">Buka di Google Maps</a>
         </div>
       `);
       marker.addTo(group);
@@ -772,14 +794,34 @@ export function MappingView({
             <MapPin className="w-4 h-4 text-[#0F766E]" />
             <span>Filter Peta Wilayah, Penyakit, Program, Jentik & Dusun/RT-RW</span>
           </div>
-          <button
-            type="button"
-            onClick={resetView}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#43534F] bg-[#F3F6F5] hover:bg-[#E7EEEC] border border-[#DDE4E0] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset & Pusatkan Peta
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(() => {
+              const targetCoord =
+                filterVillage !== 'semua' && VILLAGE_COORDS[filterVillage]
+                  ? VILLAGE_COORDS[filterVillage]
+                  : PUSKESMAS_CENTER;
+              const isVillageSelected = filterVillage !== 'semua' && Boolean(VILLAGE_COORDS[filterVillage]);
+              return (
+                <a
+                  href={buildGoogleMapsPlaceUrl(targetCoord.lat, targetCoord.lng)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F766E] bg-[#E6F4F1] hover:bg-[#D5ECE7] border border-[#99D5C9] rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {isVillageSelected ? `Desa ${filterVillage} di Google Maps` : 'Buka di Google Maps'}
+                </a>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={resetView}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#43534F] bg-[#F3F6F5] hover:bg-[#E7EEEC] border border-[#DDE4E0] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset & Pusatkan Peta
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1161,6 +1203,21 @@ export function MappingView({
                       >
                         {vs.total}
                       </span>
+                      {VILLAGE_COORDS[vs.village] && (
+                        <a
+                          href={buildGoogleMapsRouteUrl(
+                            VILLAGE_COORDS[vs.village].lat,
+                            VILLAGE_COORDS[vs.village].lng
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          title={`Buka rute Puskesmas ke Desa ${vs.village} di Google Maps`}
+                          className="px-2 py-1 text-[10px] font-medium text-[#0F766E] bg-[#E6F4F1] border border-[#99D5C9] hover:bg-[#D5ECE7] rounded-md whitespace-nowrap"
+                        >
+                          Rute
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
