@@ -257,6 +257,12 @@ export function VisitDetailDrawer({
                 <dd className="font-mono text-[#13201E] mt-0.5 tabular-nums">{visit.nik || '-'}</dd>
               </div>
               <div>
+                <dt className="text-[#657570]">No. ERM</dt>
+                <dd className="font-mono text-[#13201E] mt-0.5 tabular-nums">
+                  {extra.no_erm || '-'}
+                </dd>
+              </div>
+              <div>
                 <dt className="text-[#657570]">No. Telepon</dt>
                 <dd className="font-mono text-[#13201E] mt-0.5 tabular-nums">{visit.phone || '-'}</dd>
               </div>

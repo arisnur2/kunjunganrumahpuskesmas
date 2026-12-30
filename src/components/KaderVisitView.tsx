@@ -486,7 +486,7 @@ export function KaderVisitView({
             <div className="pt-4 border-t border-[#EFF3F1]">
               <p className="text-xs font-semibold text-[#13201E] mb-3">Identitas Warga / Sasaran</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4">
-                <div className="lg:col-span-4">
+                <div className="lg:col-span-5">
                   <label className="block text-xs font-medium text-[#43534F] mb-1.5">
                     Nama Lengkap Warga *
                   </label>
@@ -502,6 +502,20 @@ export function KaderVisitView({
 
                 <div className="lg:col-span-3">
                   <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                    No. ERM (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={extra.no_erm ?? ''}
+                    onChange={(e) => setExtra((prev) => ({ ...prev, no_erm: e.target.value }))}
+                    placeholder="Nomor ERM"
+                    className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-[#DDE4E0] rounded-lg text-[#13201E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+                  />
+                </div>
+
+                <div className="lg:col-span-4">
+                  <label className="block text-xs font-medium text-[#43534F] mb-1.5">
                     NIK (Opsional)
                   </label>
                   <input
@@ -515,7 +529,7 @@ export function KaderVisitView({
                   />
                 </div>
 
-                <div className="lg:col-span-2">
+                <div className="lg:col-span-4">
                   <label className="block text-xs font-medium text-[#43534F] mb-1.5">
                     Jenis Kelamin *
                   </label>
@@ -529,8 +543,8 @@ export function KaderVisitView({
                   </select>
                 </div>
 
-                <div className="lg:col-span-1">
-                  <label className="block text-xs font-medium text-[#43534F] mb-1.5">Usia</label>
+                <div className="lg:col-span-3">
+                  <label className="block text-xs font-medium text-[#43534F] mb-1.5">Usia (Thn)</label>
                   <input
                     type="number"
                     min={0}
@@ -542,7 +556,7 @@ export function KaderVisitView({
                   />
                 </div>
 
-                <div className="lg:col-span-2">
+                <div className="lg:col-span-5">
                   <label className="block text-xs font-medium text-[#43534F] mb-1.5">
                     No. HP / WA
                   </label>

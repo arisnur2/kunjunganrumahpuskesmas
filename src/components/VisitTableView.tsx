@@ -6,6 +6,7 @@ import {
   VILLAGES,
   buildProgramMap,
   formatDateId,
+  safeParseExtra,
   type ProgramDef,
   type VisitRecord,
 } from '../shared/constants';
@@ -197,7 +198,13 @@ export function VisitTableView({
                       <td className="py-3 px-4 whitespace-nowrap">
                         <p className="font-medium text-[#13201E]">{v.patient_name}</p>
                         <p className="text-[11px] text-[#657570] font-mono tabular-nums">
-                          {v.gender} {v.age != null ? `· ${v.age} th` : ''} {v.nik ? `· ${v.nik}` : ''}
+                          {v.gender} {v.age != null ? `· ${v.age} th` : ''}
+                          {v.nik ? ` · ${v.nik}` : ''}
+                          {(() => {
+                            if (redacted) return '';
+                            const erm = safeParseExtra(v.extra_json).no_erm;
+                            return erm ? ` · ERM: ${erm}` : '';
+                          })()}
                         </p>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap text-[#13201E]">

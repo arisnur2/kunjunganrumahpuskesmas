@@ -137,7 +137,9 @@ export function VisitFormView({
     const def = programMap[code] ?? fallbackProg;
     setProgramCode(code);
     setCategory(def.categories[0] ?? 'Kunjungan Rutin');
-    setExtra({});
+    setExtra((prev): Record<string, string> =>
+      prev.no_erm ? { no_erm: prev.no_erm } : {}
+    );
     setStbmPillars([]);
     setSuccessMsg('');
     setError('');
@@ -394,6 +396,20 @@ export function VisitFormView({
                 onChange={(e) => setPatientName(e.target.value)}
                 placeholder="Nama lengkap sesuai KTP/KK"
                 className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#43534F] mb-1.5">
+                No. ERM (opsional)
+              </label>
+              <input
+                type="text"
+                value={extra.no_erm ?? ''}
+                onChange={(e) => setExtra((prev) => ({ ...prev, no_erm: e.target.value }))}
+                maxLength={40}
+                placeholder="Contoh: 001234 / ERM-2026-001"
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#DDE4E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
               />
             </div>
 
