@@ -34,7 +34,7 @@ interface MappingViewProps {
   onFilterTableByVillage: (village: string) => void;
 }
 
-type BaseMapMode = 'light' | 'osm' | 'satelit';
+type BaseMapMode = 'light' | 'osm' | 'topo' | 'satelit';
 type ColorByMode = 'penyakit' | 'program' | 'jentik' | 'status';
 
 type JentikKey = 'bebas_jentik' | 'ada_jentik' | 'tidak_diperiksa' | 'belum_tercatat';
@@ -132,16 +132,18 @@ function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
-function buildGoogleMapsPlaceUrl(lat: number, lng: number): string {
+function buildOsmPlaceUrl(lat: number, lng: number): string {
   const safeLat = Number(lat).toFixed(6);
   const safeLng = Number(lng).toFixed(6);
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${safeLat},${safeLng}`)}`;
+  return `https://www.openstreetmap.org/?mlat=${safeLat}&mlon=${safeLng}#map=16/${safeLat}/${safeLng}`;
 }
 
-function buildGoogleMapsRouteUrl(destLat: number, destLng: number): string {
-  const origin = `${PUSKESMAS_CENTER.lat.toFixed(6)},${PUSKESMAS_CENTER.lng.toFixed(6)}`;
-  const dest = `${Number(destLat).toFixed(6)},${Number(destLng).toFixed(6)}`;
-  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&travelmode=driving`;
+function buildOsmRouteUrl(destLat: number, destLng: number): string {
+  const oLat = PUSKESMAS_CENTER.lat.toFixed(6);
+  const oLng = PUSKESMAS_CENTER.lng.toFixed(6);
+  const dLat = Number(destLat).toFixed(6);
+  const dLng = Number(destLng).toFixed(6);
+  return `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${oLat}%2C${oLng}%3B${dLat}%2C${dLng}`;
 }
 
 function classifyDisease(v: VisitRecord): string {
@@ -201,7 +203,10 @@ function getVisitCoord(v: VisitRecord, dusun: string, rtRw: string): [number, nu
   return [lat, lng];
 }
 
-const TILE_LAYERS: Record<BaseMapMode, { url: string; attribution: string; label: string }> = {
+const TILE_LAYERS: Record<
+  BaseMapMode,
+  { url: string; attribution: string; label: string; maxNativeZoom?: number }
+> = {
   light: {
     url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
     attribution: '&copy; OpenStreetMap &copy; CARTO',
@@ -211,6 +216,12 @@ const TILE_LAYERS: Record<BaseMapMode, { url: string; attribution: string; label
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap contributors',
     label: 'Peta Jalan',
+  },
+  topo: {
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap &copy; OpenTopoMap',
+    label: 'Topografi',
+    maxNativeZoom: 17,
   },
   satelit: {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -500,6 +511,7 @@ export function MappingView({
     tileLayerRef.current = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: 19,
+      maxNativeZoom: cfg.maxNativeZoom ?? 19,
     }).addTo(map);
     tileLayerRef.current.bringToBack();
   }, [baseMap]);
@@ -563,8 +575,8 @@ export function MappingView({
             <div style="margin-bottom:3px;"><strong>Dusun (${vs.dusunSet.size}):</strong> ${escapeHtml(dusunList)}</div>
             <div style="font-size:10px;color:#657570;margin-top:6px;">Koordinat: ${coord.lat.toFixed(5)}, ${coord.lng.toFixed(5)}</div>
             <div style="display:flex;gap:6px;margin-top:8px;">
-              <a href="${escapeHtml(buildGoogleMapsPlaceUrl(coord.lat, coord.lng))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#F3F6F5;border:1px solid #DDE4E0;color:#0D2926;font-size:11px;font-weight:600;text-decoration:none;">Google Maps</a>
-              <a href="${escapeHtml(buildGoogleMapsRouteUrl(coord.lat, coord.lng))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">Rute PKM</a>
+              <a href="${escapeHtml(buildOsmPlaceUrl(coord.lat, coord.lng))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#F3F6F5;border:1px solid #DDE4E0;color:#0D2926;font-size:11px;font-weight:600;text-decoration:none;">OpenStreetMap</a>
+              <a href="${escapeHtml(buildOsmRouteUrl(coord.lat, coord.lng))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">Rute PKM</a>
             </div>
           </div>
         `;
@@ -632,8 +644,8 @@ export function MappingView({
           ${e.visit.findings ? `<div style="margin-top:6px;padding:6px 8px;background:#F3F6F5;border-radius:6px;font-size:11px;color:#43534F;">${escapeHtml(e.visit.findings.slice(0, 120))}</div>` : ''}
           <button type="button" data-open-detail="1" style="margin-top:8px;width:100%;padding:6px 10px;border:none;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;cursor:pointer;">Buka Detail Kunjungan</button>
           <div style="display:flex;gap:6px;margin-top:6px;">
-            <a href="${escapeHtml(buildGoogleMapsPlaceUrl(coord[0], coord[1]))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#F3F6F5;border:1px solid #DDE4E0;color:#0D2926;font-size:11px;font-weight:600;text-decoration:none;">Google Maps</a>
-            <a href="${escapeHtml(buildGoogleMapsRouteUrl(coord[0], coord[1]))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#E6F4F1;border:1px solid #99D5C9;color:#0F766E;font-size:11px;font-weight:600;text-decoration:none;">Rute PKM</a>
+            <a href="${escapeHtml(buildOsmPlaceUrl(coord[0], coord[1]))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#F3F6F5;border:1px solid #DDE4E0;color:#0D2926;font-size:11px;font-weight:600;text-decoration:none;">OpenStreetMap</a>
+            <a href="${escapeHtml(buildOsmRouteUrl(coord[0], coord[1]))}" target="_blank" rel="noopener noreferrer" style="flex:1;text-align:center;padding:5px 8px;border-radius:6px;background:#E6F4F1;border:1px solid #99D5C9;color:#0F766E;font-size:11px;font-weight:600;text-decoration:none;">Rute PKM</a>
           </div>
         `;
         const btn = popupEl.querySelector('[data-open-detail="1"]');
@@ -671,7 +683,7 @@ export function MappingView({
           <div style="font-size:11px;color:#43534F;margin-top:3px;">${escapeHtml(PUSKESMAS_CENTER.address)}</div>
           <div style="margin-top:6px;font-size:11px;color:#0F766E;font-weight:600;">Pusat Koordinasi 12 Desa Binaan</div>
           <div style="font-size:10px;color:#657570;margin-top:4px;">Koordinat: ${PUSKESMAS_CENTER.lat.toFixed(6)}, ${PUSKESMAS_CENTER.lng.toFixed(6)}</div>
-          <a href="${escapeHtml(buildGoogleMapsPlaceUrl(PUSKESMAS_CENTER.lat, PUSKESMAS_CENTER.lng))}" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px;text-align:center;padding:6px 10px;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">Buka di Google Maps</a>
+          <a href="${escapeHtml(buildOsmPlaceUrl(PUSKESMAS_CENTER.lat, PUSKESMAS_CENTER.lng))}" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px;text-align:center;padding:6px 10px;border-radius:6px;background:#0F766E;color:#fff;font-size:11px;font-weight:600;text-decoration:none;">Buka di OpenStreetMap</a>
         </div>
       `);
       marker.addTo(group);
@@ -803,13 +815,13 @@ export function MappingView({
               const isVillageSelected = filterVillage !== 'semua' && Boolean(VILLAGE_COORDS[filterVillage]);
               return (
                 <a
-                  href={buildGoogleMapsPlaceUrl(targetCoord.lat, targetCoord.lng)}
+                  href={buildOsmPlaceUrl(targetCoord.lat, targetCoord.lng)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F766E] bg-[#E6F4F1] hover:bg-[#D5ECE7] border border-[#99D5C9] rounded-lg whitespace-nowrap shrink-0"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  {isVillageSelected ? `Desa ${filterVillage} di Google Maps` : 'Buka di Google Maps'}
+                  {isVillageSelected ? `Desa ${filterVillage} di OpenStreetMap` : 'Buka di OpenStreetMap'}
                 </a>
               );
             })()}
@@ -1095,7 +1107,7 @@ export function MappingView({
               </select>
 
               <div className="inline-flex p-0.5 rounded-lg bg-[#EFF3F1] border border-[#DDE4E0]">
-                {(['light', 'osm', 'satelit'] as BaseMapMode[]).map((m) => (
+                {(['light', 'osm', 'topo', 'satelit'] as BaseMapMode[]).map((m) => (
                   <button
                     key={m}
                     type="button"
@@ -1205,14 +1217,14 @@ export function MappingView({
                       </span>
                       {VILLAGE_COORDS[vs.village] && (
                         <a
-                          href={buildGoogleMapsRouteUrl(
+                          href={buildOsmRouteUrl(
                             VILLAGE_COORDS[vs.village].lat,
                             VILLAGE_COORDS[vs.village].lng
                           )}
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={(e) => e.stopPropagation()}
-                          title={`Buka rute Puskesmas ke Desa ${vs.village} di Google Maps`}
+                          title={`Buka rute Puskesmas ke Desa ${vs.village} di OpenStreetMap`}
                           className="px-2 py-1 text-[10px] font-medium text-[#0F766E] bg-[#E6F4F1] border border-[#99D5C9] hover:bg-[#D5ECE7] rounded-md whitespace-nowrap"
                         >
                           Rute
